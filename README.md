@@ -4,6 +4,21 @@
 
 Ember opens MP4, MOV, MKV and WebM files without extra codecs. Search the subtitles to jump to any line, replay dialogue you missed, or watch with two languages on screen at once. The app is 6 MB, and your videos stay on your Mac.
 
+<img src="docs/screenshots/search.gif" alt="Typing suitcase in Ember's Find panel lists two matching lines of dialogue, then jumps to each scene" width="760">
+
+*Search for a word and jump to the scene where someone says it.*
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/dual-subtitles.png" alt="Ember playing a video with Spanish subtitles above and English subtitles below"></td>
+    <td><img src="docs/screenshots/home.png" alt="Ember's home screen with Open Video and Open Folder buttons over a sunset landscape"></td>
+  </tr>
+  <tr>
+    <td>Two subtitle languages at once</td>
+    <td>Drop in a video or a whole folder</td>
+  </tr>
+</table>
+
 Playing a 1080p H.264 video. Shorter bars are better.
 
 <picture>
