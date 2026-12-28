@@ -125,7 +125,13 @@ To repeat the test on your Mac, start with the [benchmark runner](tests/bench/pl
 
 ## Install
 
-Ember needs an Apple silicon Mac with macOS 15 or newer. Build it from source with the Xcode command line tools and Python 3:
+Ember needs an Apple silicon Mac with macOS 15 or newer.
+
+1. Download `Ember-macOS-arm64.zip` from the [latest release](https://github.com/9tykeshav/ember/releases/latest), unzip it and move Ember to your Applications folder.
+2. Open Ember. macOS will block it the first time because this build is not notarized by Apple.
+3. Go to **System Settings → Privacy & Security**, scroll down and choose **Open Anyway** for Ember.
+
+You can also build it from source with the Xcode command line tools and Python 3:
 
 ```sh
 ./scripts/build.sh package
@@ -206,7 +212,7 @@ Use an Apple silicon Mac with Xcode command line tools and Python 3. Build with 
 open dist/Ember.app
 ```
 
-Packaging verifies the local ad hoc signature, unpacks the ZIP, checks the extracted app and creates a separate source ZIP including the unmodified FFmpeg and dav1d source archives. Release redistribution still needs a Developer ID signature, notarization and release review. See `THIRD-PARTY-NOTICES.txt` and the licenses in the app resources.
+Packaging verifies the local ad hoc signature, unpacks the ZIP, checks the extracted app and creates a separate source ZIP including the unmodified FFmpeg and dav1d source archives. The release build has an ad hoc signature. It does not have a Developer ID signature or notarization. See `THIRD-PARTY-NOTICES.txt` and the licenses in the app resources.
 
 For tests install Python 3 and a separate FFmpeg command-line tool with ffprobe, libx264, libvpx, libopus and Apple VideoToolbox encoding. Additional format and benchmark requirements are in their respective reports. Fixtures are generated in `build/fixtures`. The full run uses roughly 300 MB for generated media. The integration app uses an isolated preferences domain and muted playback.
 
