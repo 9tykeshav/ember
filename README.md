@@ -1,6 +1,8 @@
 # Ember
 
-**Ember plays video on about 75% less CPU energy than QuickTime, and 75–92% less than IINA and VLC.** It is a 6 MB local video player for Apple silicon Macs, written in [Blood](https://github.com/anomalyco/blood) and Objective-C, with the codecs built in.
+**Watch videos on your Mac with about 75% less CPU energy than QuickTime.**
+
+Ember opens MP4, MOV, MKV and WebM files without extra codecs. Search the subtitles to jump to any line, replay dialogue you missed, or watch with two languages on screen at once. The app is 6 MB, and your videos stay on your Mac.
 
 Playing a 1080p H.264 video. Shorter bars are better.
 
