@@ -1,0 +1,618 @@
+namespace ember
+
+priv struct Session {
+    queue: Vec<str> = []
+    cursor: i64 = -1
+    timeline: Timeline = Timeline {}
+    rate: i64 = 100
+    volume: i64 = 85
+    muted: bool = false
+    incognito: bool = false
+    playing: bool = false
+    queue_mode: i64 = 0
+    second_track: i64 = -1
+    second_shown: i64 = -1
+    second_offset: i64 = 0
+    tracks: Vec<Vec<captions.Cue>> = []
+    transcript: captions.SearchIndex = captions.SearchIndex.new()
+    selected: i64 = 0
+    visible: bool = true
+    shown: i64 = -1
+    offset: i64 = 0
+    marks: Vec<captions.Cue> = []
+    panel: str = ""
+    query: str = ""
+    dirty: bool = false
+    scrubbing: bool = false
+    return_point: Option<Anchor> = .None
+    auto_track: bool = true
+    chosen_track: bool = false
+    sidecar: str = ""
+    notice: i64 = -1
+    stop_once: bool = false
+    boost: bool = false
+}
+
+priv fn save(s: Session) needs { Mac } {
+    if s.cursor < 0 || s.incognito || Mac.get("duration") <= 0 { return }
+    let ms = if s.timeline.origin is .Some(a) { a.ms } else { Mac.get("time") }
+    tell("save", resumable(ms, Mac.get("duration")))
+}
+
+priv fn play(mut s: Session, on: bool) needs { Mac } {
+    s.playing = on
+    tell("play", if on { 1 } else { 0 })
+}
+
+priv fn jump(ms: i64) needs { Mac } {
+    let duration = Mac.get("duration")
+    if duration > 0 { tell("seek", adjusted(ms, 0, duration)) }
+}
+
+priv fn commit(mut s: Session) needs { Mac } {
+    finish(mut s.timeline)
+    tell("anchor", -1)
+}
+
+priv fn cancel(mut s: Session) needs { Mac } {
+    let origin = s.timeline.origin
+    commit(mut s)
+    if origin is .Some(a) {
+        jump(a.ms)
+        play(mut s, a.playing)
+        note("Back to ${timecode(a.ms)}")
+    }
+}
+
+priv fn peek(mut s: Session, target: i64, run: bool) needs { Mac } {
+    preview(mut s.timeline, Mac.get("time"), s.playing)
+    if s.timeline.origin is .Some(a) { tell("anchor", a.ms) }
+    jump(target)
+    if run { play(mut s, true) }
+}
+
+priv fn parallel_track(mut s: Session, index: i64) needs { Mac } {
+    s.second_track = if index >= 0 && index < s.tracks.len().to_i64() && index != s.selected { index } else { -1 }
+    s.second_shown = -1
+    s.second_offset = 0
+    tell("secondOffset", 0)
+    emit("caption2", 0, "")
+    tell("secondTrack", s.second_track)
+}
+
+priv fn select_track(mut s: Session, index: i64) needs { Mac } {
+    s.auto_track = false
+    if index >= 0 && index == s.second_track { parallel_track(mut s, -1) }
+    s.visible = index >= 0
+    if s.visible && s.selected != index {
+        s.transcript.reset()
+        s.selected = index
+    }
+    s.shown = -1
+    emit("caption", 0, "")
+    tell("track", index)
+    s.dirty = true
+}
+
+priv fn switch_file(mut s: Session, index: i64) needs { Mac } {
+    if index < 0 || index >= s.queue.len().to_i64() { return }
+    save(s)
+    s.cursor = index
+    s.timeline = Timeline {}
+    s.tracks.clear()
+    s.transcript.reset()
+    s.marks.clear()
+    s.scrubbing = false
+    s.return_point = .None
+    s.auto_track = true
+    s.chosen_track = false
+    s.notice = -1
+    s.stop_once = false
+    s.sidecar = ""
+    s.second_track = -1
+    s.second_shown = -1
+    s.boost = false
+    s.panel = ""
+    s.query = ""
+    s.offset = 0
+    s.second_offset = 0
+    s.selected = 0
+    s.visible = true
+    s.shown = -1
+    s.playing = true
+    emit("open", index, s.queue[index.to_u64()])
+    tell("queueSize", s.queue.len().to_i64())
+    tell("rate", s.rate)
+    tell("volume", if s.muted { 0 } else { s.volume })
+}
+
+priv fn cue_now(mut s: Session, ms: i64) needs { Mac } {
+    if ms >= s.timeline.replay_until { s.timeline.replay_until = -1 }
+    let index = s.selected.to_u64()
+    if index >= s.tracks.len() { return }
+    let id = if s.visible || s.timeline.replay_until > ms {
+        captions.active(s.tracks[index], ms - s.offset)
+    } else { -1 }
+    if s.second_track >= 0 && s.second_track < s.tracks.len().to_i64() {
+        let track = s.second_track.to_u64()
+        let line = if s.visible { captions.active(s.tracks[track], ms - s.second_offset) } else { -1 }
+        if line != s.second_shown {
+            s.second_shown = line
+            if line < 0 { emit("caption2", 0, "") }
+            else { display_cue("caption2", s.tracks[track][line.to_u64()]) }
+        }
+    }
+    if id == s.shown { return }
+    s.shown = id
+    if id < 0 {
+        emit("caption", 0, "")
+    } else {
+        display_cue("caption", s.tracks[index][id.to_u64()])
+    }
+}
+
+// With the timeline hidden, the app only needs another turn when a cue
+// changes or the loop wraps. Return an absolute playback time so work done
+// by the host between this tick and scheduling does not introduce drift.
+priv fn next_change(s: Session, ms: i64) -> i64 {
+    let next = if s.timeline.origin.is_none() && s.timeline.loop_out > ms { s.timeline.loop_out } else { -1 }
+    let until = s.timeline.replay_until
+    if until > ms && (next < 0 || until < next) { next = until }
+    if s.visible || until > ms {
+        next = track_change(s, s.selected, s.shown, ms, next)
+    }
+    if s.visible && s.second_track >= 0 {
+        next = track_change(s, s.second_track, s.second_shown, ms, next)
+    }
+    next
+}
+
+priv fn track_change(s: Session, track: i64, shown: i64, ms: i64, boundary: i64) -> i64 {
+    let i = track.to_u64()
+    if i >= s.tracks.len() { return boundary }
+    let next = boundary
+    let delay = if track == s.second_track { s.second_offset } else { s.offset }
+    let j = captions.upper_bound(s.tracks[i], ms - delay)
+    if j < s.tracks[i].len() {
+        let start = s.tracks[i][j].start + delay
+        if next < 0 || start < next { next = start }
+    }
+    if shown >= 0 && shown.to_u64() < s.tracks[i].len() {
+        let end = s.tracks[i][shown.to_u64()].end + delay
+        if end > ms && (next < 0 || end < next) { next = end }
+    }
+    next
+}
+
+test "sleep until the next subtitle, replay or loop boundary" {
+    let s = Session {}
+    assert next_change(s, 500) == -1
+    s.tracks.push(captions.parse("00:01 --> 00:04\nFirst\n\n00:03 --> 00:05\nSecond"))
+    s.offset = 200
+    assert next_change(s, 500) == 1200
+    s.shown = 0
+    assert next_change(s, 1200) == 3200
+    s.shown = 1
+    assert next_change(s, 3200) == 5200
+    s.visible = false
+    assert next_change(s, 3200) == -1
+    s.timeline.replay_until = 4800
+    assert next_change(s, 3200) == 4800
+    s.timeline.loop_out = 3500
+    assert next_change(s, 3200) == 3500
+    preview(mut s.timeline, 6000, false)
+    assert next_change(s, 3200) == 4800
+}
+
+priv fn replay_line(mut s: Session) needs { Mac } {
+    let ms = Mac.get("time")
+    let i = s.selected.to_u64()
+    if i < s.tracks.len() {
+        let at = captions.replay(s.tracks[i], ms - s.offset)
+        if at >= 0 {
+            let from = s.tracks[i][at.to_u64()].start + s.offset - 450
+            s.timeline.replay_until = s.tracks[i][at.to_u64()].end + s.offset
+            jump(from)
+            play(mut s, true)
+            note("Replay line")
+            return
+        }
+    }
+    jump(ms - 5000)
+    play(mut s, true)
+    note("Replay 5 seconds")
+}
+
+// Snapshot the whole table once. The host creates strings only for the
+// rows requested by AppKit. Times can be negative after a subtitle delay.
+priv struct Results {
+    index: Vec<i64> = []
+    text: std.bytes.Writer = std.bytes.Writer.new()
+}
+
+priv fn result(mut out: Results, kind: i64, position: i64, text: str) {
+    out.index.push(kind)
+    out.index.push(position)
+    out.index.push(out.text.len().to_i64())
+    out.index.push(text.len().to_i64())
+    out.text.push_bytes(text)
+}
+
+test "result offsets count UTF-8 bytes and keep signed timestamps" {
+    let out = Results {}
+    result(mut out, 1, 2800, "¡Sí!")
+    result(mut out, 2, -300, "雨")
+    assert out.index.len() == 8 && out.index[3] == 6
+    assert out.index[5] == -300 && out.index[6] == 6 && out.index[7] == 3
+    assert (std.text.from_utf8_slice(out.text.view_of()) ?? "") == "¡Sí!雨"
+}
+
+priv fn rows(mut s: Session) needs { Mac } {
+    let out = Results {}
+    if s.panel == "list" {
+        for i in 0..s.queue.len() { result(mut out, 0, i.to_i64(), s.queue[i]) }
+    } else {
+        let needle = s.query.trim().lower()
+        let stamp = position(needle)
+        if stamp >= 0 && stamp <= Mac.get("duration") { result(mut out, 1, stamp, "Jump to ${timecode(stamp)}") }
+        for m in s.marks {
+            if needle.is_empty() || m.text.lower().contains(needle) { result(mut out, 1, m.start, m.text) }
+        }
+        let i = s.selected.to_u64()
+        if s.panel == "find" && i < s.tracks.len() {
+            let results = s.transcript.search(s.tracks[i], needle, 5000)
+            for j in results {
+                let cue = s.tracks[i][j]
+                result(mut out, 2, cue.start + s.offset, cue.text)
+            }
+        }
+    }
+    Mac.results(out.index, out.text.view_of(), s.cursor)
+}
+
+priv fn panel(mut s: Session, key: str) needs { Mac } {
+    if key != "find" { s.transcript.reset() }
+    s.panel = key.clone()
+    s.query = ""
+    emit("panel", 0, key)
+    if !key.is_empty() { s.dirty = false; rows(mut s) }
+}
+
+priv fn volume(mut s: Session, v: i64) needs { Mac } {
+    s.volume = std.num.clamp(v, 0, 100)
+    s.muted = false
+    tell("volume", s.volume)
+}
+
+// Queue modes mirror the four items in Playback > When Video Ends.
+// A preview or an active A–B loop takes precedence over this policy.
+priv fn next_video(current: i64, count: i64, mode: i64) -> i64 {
+    if current < 0 || current >= count || mode == 1 { return -1 }
+    if mode == 2 { return current }
+    if current + 1 < count { return current + 1 }
+    if mode == 3 { 0 } else { -1 }
+}
+
+test "queue end policy stops, repeats or advances within bounds" {
+    assert next_video(0, 0, 0) == -1
+    assert next_video(0, 2, 0) == 1
+    assert next_video(1, 2, 0) == -1
+    assert next_video(0, 2, 1) == -1
+    assert next_video(1, 2, 2) == 1
+    assert next_video(1, 2, 3) == 0
+}
+
+test "both subtitle tracks wake the quiet player" {
+    let s = Session {}
+    s.tracks.push(captions.parse("00:03 --> 00:04\nFirst"))
+    s.tracks.push(captions.parse("00:01 --> 00:02\nSecond"))
+    s.second_track = 1
+    assert next_change(s, 500) == 1000
+    s.second_shown = 0
+    assert next_change(s, 1000) == 2000
+    assert next_change(s, 2100) == 3000
+    s.second_offset = 350
+    s.offset = -100
+    assert next_change(s, 500) == 1350
+    assert next_change(s, 2100) == 2350
+    assert next_change(s, 2500) == 2900
+    s.visible = false
+    assert next_change(s, 500) == -1
+}
+
+priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
+    match key {
+        "reset" => {
+            save(s)
+            s.cursor = -1
+            s.queue.clear()
+        }
+        "enqueue" => s.queue.push(text.clone())
+        "start" => switch_file(mut s, 0)
+        "choose" => switch_file(mut s, value)
+        "retry" => switch_file(mut s, s.cursor)
+        "prev" => switch_file(mut s, s.cursor - 1)
+        "next" => switch_file(mut s, s.cursor + 1)
+        "home" => {
+            save(s)
+            s.cursor = -1
+            s.playing = false
+            s.panel = ""
+            s.query = ""
+            s.marks.clear()
+            s.queue.clear()
+            s.tracks.clear()
+            s.transcript.reset()
+            s.timeline = Timeline {}
+            s.return_point = .None
+            tell("home", 0)
+        }
+        "ready" => {
+            if !s.incognito {
+                let start = resumable(value, Mac.get("duration"))
+                if start > 0 {
+                    jump(start)
+                    note("Resumed at ${timecode(start)} · 0 to restart")
+                }
+            }
+            play(mut s, s.playing)
+        }
+        "queueMode" => {
+            s.queue_mode = std.num.clamp(value, 0, 3)
+            s.stop_once = false
+            tell("queueMode", s.queue_mode)
+        }
+        "stopOnce" => {
+            s.stop_once = true
+            s.notice = -1
+            emit("upNext", -1, "")
+            note("Stopping after this video")
+        }
+        "end" => {
+            let next = if s.stop_once { -1 } else { next_video(s.cursor, s.queue.len().to_i64(), s.queue_mode) }
+            s.stop_once = false
+            if s.notice >= 0 { s.notice = -1; emit("upNext", -1, "") }
+            if s.timeline.origin.is_none() && s.timeline.loop_out >= 0 {
+                jump(s.timeline.loop_in)
+                play(mut s, true)
+            } else if s.timeline.origin.is_some() {
+                cancel(mut s)
+            } else if next >= 0 && next == s.cursor {
+                jump(0)
+                play(mut s, true)
+            } else if next >= 0 {
+                switch_file(mut s, next)
+            } else {
+                play(mut s, false)
+                if !s.incognito { tell("save", 0) }
+            }
+        }
+        "private" => {
+            s.incognito = !s.incognito
+            tell("private", if s.incognito { 1 } else { 0 })
+            note(if s.incognito { "Private playback on" } else { "Private playback off" })
+        }
+        "persist" => save(s)
+        "toggle" => {
+            if s.cursor < 0 { tell("browse", 0) }
+            else {
+                if !s.playing && Mac.get("time") >= Mac.get("duration") - 60 { jump(0) }
+                play(mut s, !s.playing)
+            }
+        }
+        "play" => play(mut s, true)
+        "pause" => play(mut s, false)
+        "tick" | "quietTick" => {
+            if s.playing && !s.scrubbing && s.timeline.origin.is_none() && s.timeline.loop_out > 0 && value >= s.timeline.loop_out {
+                jump(s.timeline.loop_in)
+            }
+            cue_now(mut s, value)
+            let wake = next_change(s, value)
+            if s.queue.len() > 1 {
+                let next = next_video(s.cursor, s.queue.len().to_i64(), s.queue_mode)
+                let show = if s.playing && !s.scrubbing && !s.stop_once && s.timeline.loop_out < 0 && s.panel.is_empty() && s.timeline.origin.is_none() {
+                    next_notice(value, Mac.get("duration"), next, s.cursor)
+                } else { -1 }
+                let offer = if show >= 0 && value >= show { next } else { -1 }
+                if offer != s.notice {
+                    s.notice = offer
+                    if offer >= 0 { emit("upNext", offer, s.queue[offer.to_u64()]) }
+                    else { emit("upNext", -1, "") }
+                }
+                if show > value && (wake < 0 || show < wake) { wake = show }
+            }
+            if key == "quietTick" { tell("wake", wake) }
+            if s.dirty && s.panel == "find" {
+                s.dirty = false
+                rows(mut s)
+            }
+        }
+        "undoSeek" => {
+            if s.timeline.origin.is_some() {
+                cancel(mut s)
+                panel(mut s, "")
+            } else if s.return_point is .Some(a) {
+                s.return_point = .None
+                tell("anchor", -1)
+                jump(a.ms)
+                play(mut s, a.playing)
+                note("Back to ${timecode(a.ms)}")
+            } else { note("No previous position") }
+        }
+        "scrubStart" => {
+            if s.timeline.origin.is_none() {
+                let ms = Mac.get("time")
+                s.return_point = .Some(Anchor { ms, playing: s.playing })
+                tell("anchor", ms)
+            }
+            s.scrubbing = true
+            tell("play", 0)
+        }
+        "scrub" => jump(value)
+        "scrubEnd" => {
+            s.scrubbing = false
+            jump(value)
+            tell("play", if s.playing { 1 } else { 0 })
+        }
+        "seek" => jump(value)
+        "back" => jump(Mac.get("time") - 10000)
+        "forward" => jump(Mac.get("time") + 10000)
+        "frame" => {
+            play(mut s, false)
+            tell("frame", value)
+        }
+        "loop" => {
+            let label = mark_loop(mut s.timeline, Mac.get("time"))
+            tell("loopIn", s.timeline.loop_in)
+            tell("loopOut", s.timeline.loop_out)
+            note(label)
+        }
+        "pin" => {
+            let ms = Mac.get("time")
+            if s.cursor >= 0 {
+                let label = "Bookmark · ${timecode(ms)}"
+                s.marks.push(captions.Cue { start: ms, end: ms, text: label.clone() })
+                if !s.incognito { emit("storeMark", ms, label) }
+                note("Bookmark added · ${timecode(ms)}")
+                s.dirty = true
+                if s.panel == "find" && !s.playing {
+                    rows(mut s)
+                    s.dirty = false
+                }
+            }
+        }
+        "mark" => {
+            s.marks.push(captions.Cue { start: value, end: value, text: text.clone() })
+            s.dirty = true
+        }
+        "find" | "list" => {
+            if s.panel == key {
+                cancel(mut s)
+                panel(mut s, "")
+            } else {
+                cancel(mut s)
+                panel(mut s, key)
+            }
+        }
+        "query" => {
+            s.dirty = false
+            s.query = text.clone()
+            rows(mut s)
+        }
+        "preview" => peek(mut s, value, true)
+        "accept" => {
+            commit(mut s)
+            panel(mut s, "")
+        }
+        "escape" => {
+            if !s.panel.is_empty() || s.timeline.origin.is_some() {
+                cancel(mut s)
+                panel(mut s, "")
+            } else { tell("escape", 0) }
+        }
+        "adjustRate" => {
+            s.rate = std.num.clamp(s.rate + value, 25, 400)
+            tell("rate", s.rate)
+        }
+        "rate" | "restoreRate" => {
+            s.rate = std.num.clamp(value, 25, 400)
+            tell("rate", s.rate)
+        }
+        "boost" => {
+            if !s.boost {
+                s.boost = true
+                tell("boostRate", 200)
+                note("2×")
+            }
+        }
+        "release" => {
+            if s.boost {
+                s.boost = false
+                tell("rate", s.rate)
+            }
+        }
+        "options" | "speed" => menu_options(key, s)
+        "adjustVolume" => volume(mut s, s.volume + value)
+        "relative" => jump(Mac.get("time") + value)
+        "volume" => volume(mut s, value)
+        "louder" => volume(mut s, s.volume + 5)
+        "quieter" => volume(mut s, s.volume - 5)
+        "mute" => {
+            if s.volume == 0 { volume(mut s, 50) }
+            else {
+                s.muted = !s.muted
+                tell("volume", if s.muted { 0 } else { s.volume })
+            }
+        }
+        "embedded" => {
+            if value < 0 || value >= 256 { return }
+            while s.tracks.len() <= value.to_u64() { s.tracks.push([]) }
+        }
+        "sidecarName" => s.sidecar = text.clone()
+        "external" => {
+            let cues = captions.parse(text)
+            if cues.is_empty() {
+                if value == 1 { note("No readable subtitle lines") }
+                return
+            }
+            let i = s.tracks.len().to_i64()
+            s.tracks.push(move cues)
+            emit("sidecar", i, s.sidecar)
+            if value == 1 || (!s.chosen_track && (value == 2 || (value == 0 && s.auto_track))) {
+                select_track(mut s, i)
+            }
+            if value == 1 { s.chosen_track = true; note("Subtitles loaded") }
+        }
+        "restoreTrack" => {
+            if s.auto_track && value < s.tracks.len().to_i64() { select_track(mut s, value) }
+        }
+        "track" => { s.chosen_track = true; select_track(mut s, value) }
+        "restoreSecond" => {
+            if s.visible && value != s.selected { parallel_track(mut s, value) }
+        }
+        "secondTrack" => {
+            if value >= 0 && !s.visible { select_track(mut s, s.selected) }
+            parallel_track(mut s, value)
+            cue_now(mut s, Mac.get("time"))
+        }
+        "secondDelay" | "restoreSecondDelay" => {
+            if s.second_track < 0 { return }
+            s.second_offset = std.num.clamp(s.second_offset + value, -60000, 60000)
+            tell("secondOffset", s.second_offset)
+            cue_now(mut s, Mac.get("time"))
+            if key == "secondDelay" { note("Second subtitle delay · ${s.second_offset} ms") }
+        }
+        "swapTracks" => {
+            if s.second_track < 0 { return }
+            s.chosen_track = true
+            let first = s.selected
+            let second = s.second_track
+            let previous = s.offset
+            s.offset = s.second_offset
+            select_track(mut s, second)
+            parallel_track(mut s, first)
+            s.second_offset = previous
+            tell("offset", s.offset)
+            tell("secondOffset", s.second_offset)
+            cue_now(mut s, Mac.get("time"))
+        }
+        "captions" => {
+            s.chosen_track = true
+            if s.tracks.is_empty() { tell("addSub", 0) }
+            else { select_track(mut s, if s.visible { -1 } else { s.selected }) }
+        }
+        "restoreDelay" => {
+            s.offset = std.num.clamp(value, -60000, 60000)
+            tell("offset", s.offset)
+        }
+        "delay" => {
+            s.offset = std.num.clamp(s.offset + value, -60000, 60000)
+            tell("offset", s.offset)
+            cue_now(mut s, Mac.get("time"))
+            note("Subtitle delay · ${s.offset} ms")
+            s.dirty = true
+        }
+        "replay" => replay_line(mut s)
+        _ => emit(key, value, text)
+    }
+}

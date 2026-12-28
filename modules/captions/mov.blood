@@ -1,0 +1,52 @@
+namespace captions
+
+// tx3g style records use character indices in the original, untrimmed
+// string. Walk them in order, converting to byte boundaries before applying
+// the same whitespace and UTF-16 handling used for inline markup.
+priv fn advance(text: str, at: u64, count: u64) -> u64 {
+    let i = at
+    for _ in 0..count {
+        if i >= text.len() { return text.len() + 1 }
+        i += std.text.decode_char(text, i).len
+    }
+    i
+}
+
+/// A malformed or excessively complex style box falls back to plain text.
+/// Ignore font IDs and sizes so that both tracks obey the viewer's settings.
+pub fn mov_styles(text: str, boxes: [u8]) -> str {
+    let data = std.bytes.Reader.new(boxes)
+    while data.remaining() >= 8 {
+        let size = (data.u32_be() ?? 0).to_u64()
+        let kind = data.u32_be() ?? 0
+        if size < 8 || size - 8 > data.remaining() { return "" }
+        if kind != 0x7374796c { // styl
+            if data.skip(size - 8).is_none() { return "" }
+            continue
+        }
+        let count = (data.u16_be() ?? 0).to_u64()
+        if count == 0 || count > 128 || size != 10 + count * 12 { return "" }
+        let runs: Vec<Run> = []
+        let pos: u64 = 0
+        let at: u64 = 0
+        for _ in 0..count {
+            let a = (data.u16_be() ?? 0).to_u64()
+            let b = (data.u16_be() ?? 0).to_u64()
+            if a < pos || b <= a || data.skip(2).is_none() { return "" }
+            let flags = (data.u8() ?? 0).to_u64() & 7
+            if data.skip(1).is_none() { return "" }
+            let rgba = (data.u32_be() ?? 0).to_u64()
+            // Keep the track's default reading color for plain white.
+            if (rgba & 255) == 255 && rgba != 0xffffffff {
+                flags = flags | 16 | ((rgba >> 8) << 5)
+            }
+            let from = advance(text, at, a - pos)
+            at = advance(text, from, b - a)
+            if at > text.len() { return "" }
+            if flags != 0 { runs.push(Run { from, to: at, flags }) }
+            pos = b
+        }
+        return spans(text, runs)
+    }
+    ""
+}

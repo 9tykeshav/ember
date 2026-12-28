@@ -1,0 +1,102 @@
+namespace ember
+
+@derive(Copy)
+priv struct Anchor {
+    ms: i64
+    playing: bool
+}
+
+@derive(Copy)
+priv struct Timeline {
+    origin: Option<Anchor> = .None
+    loop_in: i64 = -1
+    loop_out: i64 = -1
+    replay_until: i64 = -1
+}
+
+priv fn preview(mut t: Timeline, ms: i64, playing: bool) {
+    if t.origin is .None {
+        t.origin = .Some(Anchor { ms, playing })
+    }
+}
+
+priv fn finish(mut t: Timeline) {
+    t.origin = .None
+    t.replay_until = -1
+}
+
+priv fn mark_loop(mut t: Timeline, ms: i64) -> str {
+    if t.loop_out >= 0 {
+        t.loop_in = -1
+        t.loop_out = -1
+        return "Loop cleared"
+    }
+    if t.loop_in < 0 || ms <= t.loop_in + 200 {
+        t.loop_in = ms
+        return "Loop start · ${timecode(ms)}"
+    }
+    t.loop_out = ms
+    "Loop · ${timecode(t.loop_in)} – ${timecode(ms)}"
+}
+
+priv fn adjusted(ms: i64, delta: i64, duration: i64) -> i64 {
+    std.num.clamp(ms + delta, 0, std.num.max(0, duration))
+}
+
+priv fn resumable(ms: i64, duration: i64) -> i64 {
+    if ms >= 3000 && ms + 2500 < duration { ms } else { 0 }
+}
+
+priv fn pair(x: i64) -> str {
+    if x < 10 { "0$x" } else { "$x" }
+}
+
+priv fn timecode(ms: i64) -> str {
+    let sec = std.num.max(0, ms) / 1000
+    let tail = "${pair(sec / 60 % 60)}:${pair(sec % 60)}"
+    if sec >= 3600 { "${sec / 3600}:$tail" } else { tail }
+}
+
+priv fn position(input: str) -> i64 {
+    let parts = input.trim().split(":")
+    if parts.len() < 2 || parts.len() > 3 { return -1 }
+    let value: i64 = 0
+    for p in parts {
+        let n = std.num.parse_i64(p) ?? -1
+        if n < 0 || n >= 60 { return -1 }
+        value = value * 60 + n
+    }
+    value * 1000
+}
+
+test "exploring several scenes preserves the first anchor" {
+    let t = Timeline {}
+    preview(mut t, 42000, false)
+    preview(mut t, 88000, true)
+    let a = t.origin ?? Anchor { ms: -1, playing: true }
+    assert a.ms == 42000 && !a.playing
+    finish(mut t)
+    assert t.origin.is_none()
+}
+
+test "loop boundaries require forward progress" {
+    let t = Timeline {}
+    let _ = mark_loop(mut t, 2200)
+    let _ = mark_loop(mut t, 800)
+    assert t.loop_in == 800 && t.loop_out == -1
+    let _ = mark_loop(mut t, 3600)
+    assert t.loop_out == 3600
+    let _ = mark_loop(mut t, 3700)
+    assert t.loop_in == -1 && t.loop_out == -1
+}
+
+test "skip and resume stay inside a movie" {
+    assert adjusted(300, -5000, 4000) == 0
+    assert adjusted(3850, 500, 4000) == 4000
+    assert resumable(500, 12000) == 0
+    assert resumable(4500, 12000) == 4500
+    assert resumable(11800, 12000) == 0
+    assert position("1:12:30") == 4350000
+    assert position("00:60") == -1
+    assert timecode(4350012) == "1:12:30"
+}

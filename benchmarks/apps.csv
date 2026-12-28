@@ -1,0 +1,6 @@
+player,version,build,architectures,bundle_bytes,main_executable_bytes
+Ember,0.1.1,2,arm64,6749371,387248
+QuickTime Player,10.5,1278.2,arm64e arm64e.x1,5593824,3094784
+IINA,1.5.0,180,x86_64 arm64,203266519,23676720
+VLC,3.0.24,3.0.24,arm64,150870307,89648
+FFWD,0.6.11,61,arm64,26953816,77232

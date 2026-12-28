@@ -1,0 +1,16 @@
+clip,seconds_from_launch,frames_displayed,frames_lost
+HD,5,83,4
+HD,13,323,4
+HD,21,563,4
+UHD,5,87,7
+UHD,13,327,7
+UHD,21,560,7
+MKV,5,88,0
+MKV,13,328,0
+MKV,21,568,0
+VP9,5,89,4
+VP9,13,324,4
+VP9,21,567,4
+UHD default window,5,0,0
+UHD default window,13,0,0
+UHD default window,21,0,0

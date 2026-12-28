@@ -1,0 +1,5 @@
+build,clip,run,cpu_percent_of_core,median_footprint_MB,peak_footprint_MB,span_s,playhead_delta_s,frames,drops,corrupt,frame_delay_s,pixels,occlusion_visible,controls_hidden,samples
+baseline,Long.mkv,1,4.507,28.616,28.984,11.7973,12.0,287,0,0,0.0,3840x2160,1,0,60
+current,Long.mkv,1,3.261,28.878,29.361,11.8044,12.0,285,0,0,0.0,3840x2160,1,0,60
+current,Long.mkv,2,3.635,28.788,29.165,11.7994,12.0,280,0,0,0.0,3840x2160,1,0,60
+baseline,Long.mkv,2,3.909,28.624,28.968,11.7996,12.0,287,0,0,0.0,3840x2160,1,0,60

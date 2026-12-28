@@ -1,0 +1,136 @@
+namespace ember
+
+// Container-specific prefixes precede the actual subtitle text. MOV text
+// carries a big-endian byte count followed by optional style records. In
+// Matroska ASS the dialogue starts after the eighth comma.
+priv fn packet_source(kind: u16, bytes: [u8]) -> str {
+    let a: u64 = 0
+    let b = bytes.len()
+    if kind == 1 {
+        if b < 2 { return "" }
+        a = 2
+        let length = 256 * bytes[0].to_u64() + bytes[1].to_u64()
+        if length > b - a { return "" }
+        b = a + length
+    } else if kind == 2 {
+        for _ in 0..8 {
+            let comma = std.bytes.find_byte(bytes, a, b, ',')
+            if comma == b { return "" }
+            a = comma + 1
+        }
+    } else if kind != 0 { return "" }
+    std.text.from_utf8_slice(bytes[a..b]) ?? ""
+}
+
+priv fn packet_cue(kind: u16, bytes: [u8], start: i64, end: i64) -> captions.Cue {
+    let raw = packet_source(kind, bytes)
+    let row = captions.cue(start, end, raw, kind == 2)
+    if kind == 1 && !raw.is_empty() && bytes.len() > raw.len() + 2 &&
+        raw.trim_view() == row.text && row.style.is_empty() {
+        row.style = captions.mov_styles(raw, bytes[raw.len()+2..])
+    }
+    move row
+}
+
+// A styled payload carries only numeric ranges before the separator.
+// Ordinary subtitles keep the existing zero-formatting path.
+priv fn display_cue(key: str, cue: captions.Cue) needs { Mac } {
+    if cue.style.is_empty() { emit(key, 1, cue.text) }
+    else { emit(key, 2, "${cue.style}|${cue.text}") }
+}
+
+// An owned batch crosses the host boundary once. Each 24-byte little-endian
+// header contains payload length, track, format, start ms and end ms. Packets
+// may contain NULs or invalid UTF-8, so validate text only after slicing.
+priv fn embedded(mut s: Session, bytes: [u8]) {
+    let r = std.bytes.Reader.new(bytes)
+    let unordered: Vec<u64> = []
+    while r.remaining() >= 24 {
+        let size = (r.u32_le() ?? 0).to_u64()
+        let i = (r.u16_le() ?? 0).to_u64()
+        let kind = r.u16_le() ?? 0
+        let start = r.i64_le() ?? -1
+        let end = r.i64_le() ?? -1
+        if size > 65536 || size > r.remaining() { break }
+        let at = r.pos()
+        if r.skip(size) is .None { break }
+        if size == 0 || i >= s.tracks.len() || i >= 256 || start < 0 ||
+            start >= end || end > 31536000000 { continue }
+        let len = s.tracks[i].len()
+        if len >= 100000 { continue }
+        let row = packet_cue(kind, bytes[at..at+size], start, end)
+        if row.text.is_empty() { continue }
+        if len > 0 && s.tracks[i][len - 1].start > start && !unordered.contains(i) {
+            unordered.push(i)
+        }
+        s.tracks[i].push(move row)
+        s.dirty = true
+    }
+    for i in unordered {
+        s.tracks[i].sort_by { a, b => a.start.cmp(b.start) }
+        if i.to_i64() == s.selected {
+            s.transcript.reset()
+            s.shown = -2
+        }
+        if i.to_i64() == s.second_track { s.second_shown = -2 }
+    }
+}
+
+test "MOV styles, ASS markup, literal angles and malformed embedded text" {
+    let movie: Vec<u8> = [0, 3, 65, 66, 67, 255, 0]
+    assert packet_cue(1, movie, 0, 1).text == "ABC"
+    assert packet_cue(1, movie[0..4], 0, 1).text == ""
+    assert packet_cue(1, movie[0..1], 0, 1).text == ""
+    assert packet_cue(2, "0,0,Default,,0,0,0,,{\\i1}雨, rain\\Nhere", 0, 1).text == "雨, rain\nhere"
+    assert packet_cue(2, "0,0,Default,,0,0,0,", 0, 1).text == ""
+    assert packet_cue(0, "<i>6</i> &gt; 2", 0, 1).text == "6 > 2"
+    assert packet_cue(0, movie[5..], 0, 1).text == ""
+    assert packet_cue(3, "unsupported", 0, 1).text == ""
+    let row = packet_cue(2, "7,0,Song,,0,0,0,,{\\k23\\i1}雨 🌈{\\i0}!", 1, 5)
+    assert row.style == "0,4,2;" && row.text == "雨 🌈!"
+}
+
+test "batch skips invalid records, orders late lines and ignores a truncated tail" {
+    let s = Session {}
+    s.tracks.push([])
+    let w = std.bytes.Writer.new()
+    for i in 0..5 {
+        w.push_u32_le(3)
+        w.push_u16_le(if i == 2 { 256 } else { 0 })
+        w.push_u16_le(0)
+        w.push_u64_le(4000 - i * 1000)
+        w.push_u64_le(if i == 1 { 1000 } else { 5000 })
+        w.push_bytes(if i == 0 { "one" } else { "two" })
+    }
+    let data = w.into_vec()
+    embedded(mut s, data[0..data.len()-1])
+    assert s.tracks[0].len() == 2 && s.dirty
+    assert s.tracks[0][0].start == 1000 && s.tracks[0][0].text == "two"
+    assert s.tracks[0][1].start == 4000 && s.tracks[0][1].text == "one"
+    assert s.shown == -2
+}
+
+test "MOV style records count Unicode characters and reject damaged boxes" {
+    // An ffmpeg-encoded tx3g packet. The marked phrase is rocket + test!.
+    let text = "🤖 日 🚀 test! 👀"
+    let sample = std.bytes.Writer.new()
+    sample.push_u16_be(24)
+    sample.push_bytes(text)
+    sample.push_u32_be(22)
+    sample.push_bytes("styl")
+    sample.push_u16_be(1)
+    sample.push_u16_be(4)
+    sample.push_u16_be(11)
+    sample.push_u16_be(1)
+    sample.push_u16_be(0x0110)
+    sample.push_u32_be(0xffffffff)
+    let bytes = sample.into_vec()
+    let row = packet_cue(1, bytes, 0, 1)
+    assert row.text == text && row.style == "5,13,1;"
+    for n in 26..bytes.len() {
+        let plain = packet_cue(1, bytes[..n], 0, 1)
+        assert plain.text == text && plain.style.is_empty()
+    }
+    bytes[39] = 255
+    assert packet_cue(1, bytes, 0, 1).style.is_empty()
+}

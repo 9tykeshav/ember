@@ -1,0 +1,7 @@
+name                             median ns/iter  p95 ns/iter  peak RSS
+----------------------------------------------------------------------
+captions.bench_parse_ass                 456037       527031   3.5 MiB
+captions.bench_parse_srt                 465388       544828   3.3 MiB
+captions.bench_parse_styled_ass          674779       687148   3.3 MiB
+captions.bench_parse_vtt                 443359       469276   3.3 MiB
+bench: 4 benchmarks (-O3)

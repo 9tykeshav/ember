@@ -1,0 +1,67 @@
+--- tests/bench/pixels.c
++++ verify-p010.c
+@@ -1,5 +1,4 @@
+-// Time packing on repeatedly used decoded pictures and output buffers. No file
+-// I/O or decoding in the timed regions. Alternate order in each round.
++// Independent of the timed trial. Compare each packed sample to the original ten bits.
+ #include <libavcodec/avcodec.h>
+ #include <libavformat/avformat.h>
+ #include <libswscale/swscale.h>
+@@ -10,7 +9,7 @@
+ #include "PixelPack.h"
+ 
+ static void run(const char *file) {
+-    enum { N = 4, repeats = 12 };
++    enum { N = 4 };
+     AVFormatContext *demux = NULL;
+     if (avformat_open_input(&demux,file,NULL,NULL) < 0 || avformat_find_stream_info(demux,NULL)<0) exit(2);
+     int vi = av_find_best_stream(demux, AVMEDIA_TYPE_VIDEO,-1,-1,NULL,0);
+@@ -46,18 +45,32 @@
+                                 ten ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12,SWS_BILINEAR,NULL,NULL,NULL);
+     if (!s) exit(3);
+     const char *name = strrchr(file,'/');
+-    for (int run=0; run<=16; run++) for (int mode=0; mode<2; mode++) {
+-        int blood = (run+mode)%2;
+-        uint64_t begin = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+-        for (int n=0; n<repeats; n++) for (int i=0; i<N; i++) {
++    for (int blood=0; blood<2; blood++) {
++        unsigned long long total=0, low=0, errors=0;
++        for (int i=0; i<N; i++) {
++            // An unwritten lane cannot accidentally match a valid P010 word.
++            memset(out[i][0],0xa5,h*row);
++            memset(out[i][1],0xa5,((h+1)/2)*row);
+             if (blood) {
+                 if (!packPlanar10(src[i],out[i],pitch)) exit(4);
+             } else if (sws_scale(s,(const uint8_t *const *)src[i]->data,src[i]->linesize,
+                                0,h,out[i],pitch) != h) exit(5);
++            for (int c=0; c<3; c++) {
++                int cols=c ? (w+1)/2 : w, rows=c ? (h+1)/2 : h;
++                for (int y=0; y<rows; y++) {
++                    const uint16_t *a=(const uint16_t *)(src[i]->data[c]+y*src[i]->linesize[c]);
++                    const uint16_t *b=(const uint16_t *)(out[i][c!=0]+y*pitch[c!=0]);
++                    for (int x=0; x<cols; x++) {
++                        unsigned sample=a[x], actual=b[c ? 2*x+c-1 : x];
++                        errors += actual != sample*64;
++                        low += (sample & 3)!=0;
++                        total++;
++                    }
++                }
++            }
+         }
+-        double us = (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-begin)/1e3/(N*repeats);
+-        if (run) printf("%s,%d,%d,%d,%d,%s,%.3f\n",name?name+1:file,w,h,ten?10:8,run,
+-                        blood?"Blood":"swscale",us);
++        printf("%s,%d,%s,%llu,%llu,%llu\n",name?name+1:file,N,blood?"Blood":"swscale",total,low,errors);
++        if (errors) exit(6);
+     }
+     for (int i=0;i<N;i++) {
+         av_frame_free(&src[i]);
+@@ -69,7 +82,7 @@
+ 
+ int main(int argc,char **argv) {
+     if (argc<2) return 1;
+-    puts("clip,width,height,depth,run,method,thread_us_per_picture");
++    puts("clip,pictures,method,samples,nonzero_low_two_bits,mismatches");
+     for (int i=1;i<argc;i++) run(argv[i]);
+     return 0;
+ }

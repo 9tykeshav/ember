@@ -1,0 +1,94 @@
+namespace ember
+
+// FFmpeg's planar 10-bit formats store values in the low ten bits.
+// The Core Video bi-planar format stores the same samples in bits 6–15.
+// SIMD works on 16 samples at a time and never touches row padding.
+@inline
+@overflow(wrap)
+priv fn top_bits(v: simd<u16, 16>) -> simd<u16, 16> {
+    v * std.simd.u16x16.splat(64)
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+@export("ember_y10")
+pub fn y10(src: [u16], src_stride: u64, mut dst: [u16], dst_stride: u64, width: u64, height: u64) -> bool {
+    if width > 8192 || height > 4320 || width == 0 || height == 0 ||
+        src_stride < width || dst_stride < width || src_stride > 1048576 || dst_stride > 1048576 ||
+        src.len() < (height - 1) * src_stride + width || dst.len() < (height - 1) * dst_stride + width { return false }
+    for row in 0..height {
+        let a = row * src_stride
+        let b = row * dst_stride
+        let i: u64 = 0
+        while i + 16 <= width {
+            let v = std.simd.u16x16.load_slice(src, a + i)
+            std.simd.u16x16.store_slice(top_bits(v), mut dst, b + i)
+            i += 16
+        }
+        while i < width {
+            dst[b+i] = (src[a+i] & 1023) << 6
+            i += 1
+        }
+    }
+    true
+}
+
+// The chroma planes can have different strides. Width and height are
+// chroma dimensions, rounded up for an odd-sized picture.
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+@export("ember_uv10")
+pub fn uv10(cb: [u16], cr: [u16], cb_stride: u64, cr_stride: u64,
+            mut dst: [u16], dst_stride: u64, width: u64, height: u64) -> bool {
+    if width > 4096 || height > 2160 || width == 0 || height == 0 ||
+        cb_stride < width || cr_stride < width || dst_stride < 2*width ||
+        cb_stride > 1048576 || cr_stride > 1048576 || dst_stride > 1048576 ||
+        cb.len() < (height - 1) * cb_stride + width || cr.len() < (height - 1) * cr_stride + width ||
+        dst.len() < (height - 1) * dst_stride + 2*width { return false }
+    for row in 0..height {
+        let a = row * cb_stride
+        let b = row * cr_stride
+        let d = row * dst_stride
+        let i: u64 = 0
+        while i + 16 <= width {
+            let u = std.simd.u16x16.to_array(top_bits(std.simd.u16x16.load_slice(cb, a+i)))
+            let v = std.simd.u16x16.to_array(top_bits(std.simd.u16x16.load_slice(cr, b+i)))
+            let left = std.simd.u16x16.from_array([u[0],v[0],u[1],v[1],u[2],v[2],u[3],v[3],
+                                                    u[4],v[4],u[5],v[5],u[6],v[6],u[7],v[7]])
+            let right = std.simd.u16x16.from_array([u[8],v[8],u[9],v[9],u[10],v[10],u[11],v[11],
+                                                     u[12],v[12],u[13],v[13],u[14],v[14],u[15],v[15]])
+            std.simd.u16x16.store_slice(left, mut dst, d + 2*i)
+            std.simd.u16x16.store_slice(right, mut dst, d + 2*i + 16)
+            i += 16
+        }
+        while i < width {
+            dst[d+2*i] = (cb[a+i] & 1023) << 6
+            dst[d+2*i+1] = (cr[b+i] & 1023) << 6
+            i += 1
+        }
+    }
+    true
+}
+
+test "pack ten-bit samples accurately with unequal strides, odd widths and guard cells" {
+    let src: Vec<u16> = Vec.filled(96, 0)
+    let out: Vec<u16> = Vec.filled(140, 0x1234)
+    for i in 0..96 { src[i] = (i * 89 % 1024).to_u16() }
+    assert y10(src, 48, mut out, 64, 37, 2)
+    for i in 0..37 {
+        assert out[i] == src[i] << 6
+        assert out[64+i] == src[48+i] << 6
+    }
+    assert out[37] == 0x1234 && out[63] == 0x1234 && out[101] == 0x1234
+    assert uv10(src[0..42], src[42..], 21, 27, mut out, 64, 19, 2)
+    for i in 0..19 {
+        assert out[2*i] == src[i] << 6
+        assert out[2*i+1] == src[42+i] << 6
+        assert out[64+2*i] == src[21+i] << 6
+        assert out[65+2*i] == src[69+i] << 6
+    }
+    assert out[38] == 0x1234 && out[102] == 0x1234
+    assert !y10(src, 48, mut out, 64, 37, 3)
+    assert !uv10(src, src, 21, 27, mut out, 37, 19, 2)
+    assert !uv10(src[0..39], src, 21, 27, mut out, 40, 19, 2)
+}

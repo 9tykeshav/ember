@@ -1,0 +1,51 @@
+namespace ember
+
+// The AppKit adapter exchanges owned UTF-8 snapshots. No pointers or view objects
+// survive calls across this boundary. A single Blood session owns playback state.
+priv extern service Mac {
+    fn next() -> u64 = "ember_next"
+    fn kind(mut out: [u8]) -> u64 = "ember_kind"
+    fn read(mut out: [u8]) = "ember_read"
+    fn get(key: [u8]) -> i64 = "ember_get"
+    fn results(index: [i64], text: [u8], cursor: i64) = "ember_results"
+    fn send(key: [u8], value: i64, text: [u8]) = "ember_send"
+}
+
+priv fn emit(key: str, value: i64, text: str) needs { Mac } {
+    Mac.send(key, value, text)
+}
+
+priv fn tell(key: str, value: i64) needs { Mac } {
+    emit(key, value, "")
+}
+
+priv fn note(text: str) needs { Mac } {
+    emit("toast", 0, text)
+}
+
+@export("ember_run")
+pub fn run() needs { Mac } {
+    let s = Session {}
+    layout()
+    let name: Vec<u8> = Vec.filled(64, 0)
+    loop {
+        let n = Mac.next()
+        let count = Mac.kind(mut name)
+        let key = std.text.from_utf8_slice(name[0..count]) ?? ""
+        if key == "quit" {
+            save(s)
+            break
+        }
+        let payload: str = ""
+        if n > 0 && n <= 16777216 {
+            let buf: Vec<u8> = Vec.filled(n, 0)
+            Mac.read(mut buf)
+            if key == "cues" {
+                embedded(mut s, buf)
+                continue
+            }
+            payload = std.text.from_utf8(buf) ?? ""
+        }
+        handle(mut s, key, Mac.get("value"), payload)
+    }
+}

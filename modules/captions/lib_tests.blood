@@ -1,0 +1,223 @@
+namespace captions
+
+test "timestamps accept clocks from each subtitle format" {
+    assert timestamp("01:02:04,325") == 3724325
+    assert timestamp("0:01:20.52") == 80520
+    assert timestamp(" 00:55.1 ") == 55100
+    assert timestamp("0") == 0
+    assert timestamp("72:00") == 4320000
+    assert timestamp("1:60:25") == -1
+    assert timestamp("1:00.") == -1
+    assert timestamp("1:04:03:06") == -1
+    assert timestamp("99999999999999999999999999999") == -1
+    assert timestamp("") == -1
+    assert timestamp("42:ε") == -1
+}
+
+test "SRT survives Windows newlines, out of order blocks and missing final blank" {
+    let rows = parse("1\r\n00:00:07,000 --> 00:00:08,900\r\n<i>Second</i>\r\n\r\n2\r\n00:00:01,500 --> 00:00:02,333\r\nOne line\r\nand another")
+    assert rows.len() == 2
+    assert rows[0].start == 1500
+    assert rows[0].end == 2333
+    assert rows[0].text == "One line\nand another"
+    assert rows[1].text == "Second"
+    assert search(rows, "LINE and", 5) == [0]
+}
+
+test "WebVTT skips header, identifiers, comments and cue settings" {
+    let rows = parse("WEBVTT\n\nNOTE hey\n\nintro\n00:00.000 --> 00:01.900 position:20% align:start\n<v Lina><c.red>Red &amp; blue</c></v>\n\n00:04.600 --> 00:05.800\nHello, <00:05.000>world!")
+    assert rows.len() == 2
+    assert rows[0].text == "Red & blue"
+    assert rows[1].text == "Hello, world!"
+    assert rows[1].start == 4600
+}
+
+test "ASS centiseconds, hard line breaks, overrides and embedded commas" {
+    let rows = parse("[Events]\nComment: nothing\nDialogue: 0,0:00:02.50,0:00:06.75,Default,,0,0,0,,{\\an8\\i1}Hola, tú!\\N¿Cómo estás?{\\i0}")
+    assert rows.len() == 1
+    assert rows[0].start == 2500
+    assert rows[0].end == 6750
+    assert rows[0].text == "Hola, tú!\n¿Cómo estás?"
+}
+
+test "plain text keeps mathematical comparisons and literal braces" {
+    assert plain("2 < 3 > 1") == "2 < 3 > 1"
+    assert plain("😅<i>π</i> {x} &lt;3") == "😅π {x} <3"
+    assert plain("{\\an5") == "{\\an5"
+    assert plain("日本語<br/>हिन्दी") == "日本語\nहिन्दी"
+}
+
+test "damaged timing blocks are dropped without dropping valid neighbors" {
+    let rows = parse("-->\nGarbage\n\n02:00 --> 01:00\nbackwards\n\n00:09 --> 00:09\nempty\n\n00:01 --> 00:02\nok\n\n00:03 --> 00:06\n<i></i>\n\n00:06 -->\nmissing\n\n--> xyz")
+    assert rows.len() == 1
+    assert rows[0].text == "ok"
+    assert parse("").is_empty()
+}
+
+test "search handles simple Unicode lowercase, blank query and hard caps" {
+    let rows = parse("00:00 --> 00:01\nMÜNCHEN\n\n00:01 --> 00:02\nMünchen ZOO\n\n00:02 --> 00:03\nहिन्दी")
+    assert search(rows, " münCHen ", 200) == [0, 1]
+    assert search(rows, "münchen", 1) == [0]
+    assert search(rows, "हिन्दी", 1) == [2]
+    assert search(rows, " ", 10) == [0, 1, 2]
+    assert search(rows, "", 0).is_empty()
+    assert search(rows, "missing", 10).is_empty()
+}
+
+test "indexed Find preserves Unicode casing, cue boundaries and one result per cue" {
+    let rows = parse("00:01 --> 00:02\nİSTANBUL 🛫\nMünchen\n\n00:02 --> 00:03\nहिन्दी 東京\n\n00:03 --> 00:04\nMÜNCHEN München\n\n00:04 --> 00:05\nTokyo")
+    let index = SearchIndex.new()
+    assert index.search(rows, "", 2) == [0, 1]
+    assert index.ends.is_empty()
+    assert index.search(rows, "H", 0).is_empty()
+    assert index.ends.is_empty()
+    assert index.search(rows, "istanbul 🛫 müN", 10) == [0]
+    assert index.search(rows, "münchen हिन्दी", 10).is_empty()
+    assert index.search(rows, "münchen\nहिन्दी", 10).is_empty()
+    assert index.search(rows, "MÜNCHEN", 10) == [0, 2]
+    let queries: Vec<str> = ["", "e", "🛫", "  MÜnchen ", "İ", "İSTANBUL", "東京", "हिन्दी", "🍏", "😊\n🍎", "   "]
+    for q in queries {
+        for cap in 0..6 { assert index.search(rows, q, cap) == search(rows, q, cap) }
+    }
+}
+
+test "indexed Find accepts new lines, reordering and track replacement" {
+    let index = SearchIndex.new()
+    let rows = parse("00:03 --> 00:04\nStars")
+    assert index.search(rows, "sky", 10).is_empty()
+    rows.push(Cue { start: 5000, end: 5900, text: "Sky" })
+    assert index.search(rows, "sky", 10) == [1]
+    rows.push(Cue { start: 1000, end: 2000, text: "Night sky" })
+    rows.sort_by { a, b => a.start.cmp(b.start) }
+    index.reset()
+    assert index.search(rows, "sky", 1) == [0]
+    assert index.search(rows, "sky", 10) == [0, 2]
+    index.reset()
+    assert index.body.is_empty() && index.ends.is_empty()
+    let other = parse("00:01 --> 00:02\nMoon\n\n00:03 --> 00:04\nSky\n\n00:04 --> 00:06\nSun")
+    assert index.search(other, "sky", 10) == [1]
+}
+
+test "incremental Find keeps UTF-8 and line breaks across SIMD block boundaries" {
+    let rows: Vec<Cue> = []
+    let index = SearchIndex.new()
+    let prefix = ""
+    for n in 0..35 {
+        rows.push(Cue { start: n.to_i64(), end: n.to_i64()+1, text: "${prefix}İx\nZ💡" })
+        assert index.search(rows, "IX z💡", 100) == search(rows, "IX z💡", 100)
+        assert index.search(rows, "💡A", 100).is_empty()
+        prefix.push("A")
+    }
+}
+
+test "active cue lookup honors boundaries, gaps, overlapping lines and replay" {
+    let rows = parse("00:01 --> 00:02\nOne\n\n00:03 --> 00:07\nTwo\n\n00:05 --> 00:06\nThree")
+    assert active(rows, 0) == -1
+    assert active(rows, 1000) == 0
+    assert active(rows, 1999) == 0
+    assert active(rows, 2000) == -1
+    assert active(rows, 3999) == 1
+    assert active(rows, 5000) == 2
+    assert active(rows, 6000) == 1
+    assert active(rows, 7000) == -1
+    assert replay(rows, 1999) == -1
+    assert replay(rows, 2000) == 0
+    assert replay(rows, 5000) == 0
+    assert replay(rows, 6100) == 2
+    assert active([], 0) == -1
+    assert replay([], 0) == -1
+}
+
+test "detects UTF-8 BOM, skips VTT notes including timestamps, and supports old newlines" {
+    let source = std.text.from_scalar(65279)
+    source.push("00:01 --> 00:02\r你好\r\rNOTE metadata\r00:03 --> 00:04\rwrong\r\r00:05 --> 00:06\rworld")
+    let rows = parse(source)
+    assert rows.len() == 2
+    assert rows[0].text == "你好"
+    assert rows[1].text == "world"
+    assert search(rows, "WORLD", 30) == [1]
+}
+
+test "malformed text never becomes executable markup" {
+    assert plain("<><x>plain</x> >") == "<><x>plain</x> >"
+    assert plain("⛰️<weird/>") == "⛰️<weird/>"
+    assert plain("&amp;lt;") == "&lt;"
+    assert plain("<b>real</b>{\\an7}") == "real"
+}
+
+test "clock fields, fractional precision and bounds are strict" {
+    assert timestamp(" 999999:59:59.999\t") == 3599999999999
+    assert timestamp("60,2") == 60200
+    assert timestamp("1:2.03") == 62030
+    let invalid: Vec<str> = ["1:", ":03", "00::10", "0.0000", "2..2", "1,2.3", "00:60", "00:01:60", "+2", "1:0000000", "0.３", "4 :51"]
+    for t in invalid { assert timestamp(t) == -1 }
+    assert parse("1 --> 2\nno\n\n00:01 --> 2\nno").is_empty()
+}
+
+test "borrowed lines survive mixed separators, adjacent clocks and invalid neighbors" {
+    let rows = parse(" 00:01.20\t-->\t00:02,30\talign:center  \r\n   一 🐕  \r00:02-->00:03\nTwo\r\n三\rFourth\r\n\r\n00:03 --> \nNOTE skip\n00:03 --> 00:04\nwrong\n\n00:04 --> 00:05\nlast")
+    assert rows.len() == 3
+    assert rows[0].start == 1200 && rows[0].end == 2300
+    assert rows[0].text == "一 🐕"
+    assert rows[1].text == "Two\n三\nFourth"
+    assert rows[2].text == "last"
+}
+
+test "overlong subtitle blocks never leak into the following cue" {
+    let source = "00:01 --> 00:02\nfirst\n"
+    for i in 0..4096 { source.push("0123456789abcdef") }
+    source.push("\r\n\r\n00:02 --> 00:03\nok")
+    let rows = parse(source)
+    assert rows.len() == 1 && rows[0].text == "ok"
+}
+
+test "plaintext spans preserve escaped markup, unknown tags and malformed ASS" {
+    assert plain("é<foo>あ{π}<I>A</I><br />&amp;lt;\\h✓") == "é<foo>あ{π}A\n&lt; ✓"
+    let rows = parse("Dialogue: 0,0:00:00.01,0:00:00.99,few,fields\nDialogue: 0,0:00:00.02,0:00:00.98,Default,,0,0,0,,{\\i1}a,b,c{\\i0}")
+    assert rows.len() == 1 && rows[0].text == "a,b,c"
+}
+
+test "inline styles survive entities and Unicode offsets while search stays literal" {
+    let rows = parse("00:01 --> 00:04\n🛫 <b>北&amp;<i>🌈</i></b>!\n<u>👋</u>\n\n00:05 --> 00:07\n&lt;b&gt;<S>✗</S>")
+    assert rows.len() == 2
+    assert rows[0].text == "🛫 北&🌈!\n👋"
+    assert rows[0].style == "3,5,1;5,7,3;9,11,4;"
+    assert rows[1].text == "<b>✗" && rows[1].style == "3,4,8;"
+    assert replay(rows, 4500) == 0
+    assert search(rows, "北&🌈! 👋", 10) == [0]
+    assert search(rows, "<i>", 10).is_empty()
+    let index = SearchIndex.new()
+    assert index.search(rows, "北&🌈! 👋", 10) == [0]
+}
+
+test "ASS overrides preserve font traits, primary BGR color, reset and hard breaks" {
+    let rows = parse("[Events]\nDialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,{\\b1\\i1}  Yes{\\i0\\u1}!!{\\r}\\N{\\1c&H0000FF&}🔥{\\c}done{\\s1}  ")
+    assert rows.len() == 1
+    assert rows[0].text == "Yes!!\n🔥done"
+    assert rows[0].style == "0,3,3;3,5,5;6,8,534773776;"
+    let blue = cue(0, 1, "{\\c&HFF0000&\\s1}x{\\r}y", true)
+    assert blue.style == "0,1,8184;" && blue.text == "xy"
+    assert cue(0, 1, "{\\b700}🔥{\\b400}n", true).style == "0,2,1;"
+    assert cue(0, 1, "{\\bord2\\shad1\\blur4\\t(0,99,\\b1)}ok", true).style == ""
+}
+
+test "ASS drawing, comments and karaoke codes never leak into Find or replay" {
+    let rows = parse("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 1 1\nDialogue: 0,0:00:02.00,0:00:05.00,Default,,0,0,0,,{comment}{\\k20}Sing{\\kf20}ing{\\p2}m 0 0{\\p0} tonight{\\k5}")
+    assert rows.len() == 1
+    assert rows[0].text == "Singing tonight"
+    assert rows[0].style.is_empty()
+    assert replay(rows, 1900) == -1 && replay(rows, 5000) == 0
+    assert search(rows, "m 0", 10).is_empty()
+    assert search(rows, "singing", 10) == [0]
+    assert cue(0, 1, "literal {comment} here", false).text == "literal {comment} here"
+}
+
+test "invalid override color, hostile metadata and long style sequences stay bounded" {
+    assert cue(0, 1, "{\\1c&H奶&}plain{\\c&h222222222222}", true).style == ""
+    assert cue(0, 1, "{\\💡}a{\\b1}{\\b0}done|<unknown>", true).text == "adone|<unknown>"
+    assert cue(0, 1, "{\\b1}   {\\b0}plain{\\u1}   ", true).style.is_empty()
+    let crowded = ""
+    for _ in 0..200 { crowded.push("{\\i1}a{\\i0}b") }
+    let row = cue(0, 1, crowded, true)
+    assert row.text.len() == 400 && row.style.split(";").len() == 129
+}

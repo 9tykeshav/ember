@@ -1,0 +1,81 @@
+--- a/native/ReelMedia.m
++++ b/native/ReelMedia.m
+@@ -925,10 +925,24 @@
+         }
+         av_frame_unref(_frame);
+     }
++}
++
++// Keep the very first priming packet, including during audio read-ahead.
++// Seeking to zero can drop negative timestamps in a file without B-frames.
++// If compression already consumed a packet we must instead restart in sync.
++- (BOOL)recoverFirstAAC:(AVPacket *)packet {
++    if (_haveAAC) return NO;
++    _declineAAC=YES;
++    CFRelease(_aac);
++    _aac=NULL;
++    _ad=decoderFor(_format->streams[_ai]);
++    if (!_ad) [self fail:@"Unable to open the selected audio track."];
++    else [self decode:_ad packet:packet];
++    return YES;
+ }
+ 
+ // Find audio beyond a page of video without decoding all its pictures.
+-// Hold at most 64 packets. Stop reading at 4 MiB or at renderer pressure.
++// Hold at most 64 packets. Check the 4 MiB threshold before each read.
+ - (BOOL)fillAudio:(double)until {
+     for (int i=0; i<256 && !_closed && !_failed && _active==_generation &&
+             _held.count<EmberQueueLimit && _held.bytes<4*1024*1024 && _audioUntil<until &&
+@@ -943,7 +957,10 @@
+         } else {
+             if (_packet->stream_index==_ai) {
+                 if (!_aac) [self decode:_ad packet:_packet];
+-                else if (![self queueAAC:_packet]) { av_packet_unref(_packet); return NO; }
++                else if (![self queueAAC:_packet] && ![self recoverFirstAAC:_packet]) {
++                    av_packet_unref(_packet);
++                    return NO;
++                }
+             }
+             av_packet_unref(_packet);
+         }
+@@ -1022,20 +1039,10 @@
+         } else if (_packet->stream_index == _vi) [self decode:_vd packet:_packet];
+         else if (_packet->stream_index == _ai) {
+             if (!_aac) [self decode:_ad packet:_packet];
+-            else if (![self queueAAC:_packet]) {
+-                if (_haveAAC) {
+-                    av_packet_unref(_packet);
+-                    [self retryAudio:now];
+-                    return;
+-                }
+-                // Keep the very first priming packet. Seeking to zero here
+-                // can drop negative timestamps in a file without B-frames.
+-                _declineAAC=YES;
+-                CFRelease(_aac);
+-                _aac=NULL;
+-                _ad=decoderFor(_format->streams[_ai]);
+-                if (!_ad) [self fail:@"Unable to open the selected audio track."];
+-                else [self decode:_ad packet:_packet];
++            else if (![self queueAAC:_packet] && ![self recoverFirstAAC:_packet]) {
++                av_packet_unref(_packet);
++                [self retryAudio:now];
++                return;
+             }
+         }
+         av_packet_unref(_packet);
+@@ -1180,6 +1187,15 @@
+         }
+         _leadingCount=0;
+         if (_primed && seconds==0) [self drain:_vd];
++        #ifdef EMBER_AUDIO_PROBE
++        // Force a rejected priming packet through the read-ahead path.
++        // Fail if it never reached that path, even if normal playback works.
++        if (getenv("EMBER_REJECT_FIRST_AHEAD") &&
++            (!_aac || _held.count || ![self fillAudio:.12] || !_ad || _aac)) {
++            [self fail:@"Audio read-ahead recovery was not exercised."];
++            return;
++        }
++        #endif
+     }
+     [self pump:seconds];
+     measure("buffered");

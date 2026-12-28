@@ -1,0 +1,71 @@
+--- a/native/App.m
++++ b/native/App.m
+@@ -241,13 +241,14 @@
+     if (!_testing) {
+         if (!_preparing) [_window makeKeyAndOrderFront:nil];
+     } else {
+-        [_window setFrameOrigin:NSMakePoint(-5000,-5000)];
++        if (!getenv("EMBER_VISIBLE")) [_window setFrameOrigin:NSMakePoint(-5000,-5000)];
+         if (!_preparing) [_window orderBack:nil];
+     }
+     [_window makeFirstResponder:_stage];
+     [self layout];
+     #ifdef EMBER_TESTS
+-    if (_testing && getenv("EMBER_MEASURE") && _preparing) [self measureOpen];
++    if (_testing && getenv("EMBER_PLAYBACK_BENCH") && _preparing) [self measurePlayback];
++    else if (_testing && getenv("EMBER_MEASURE") && _preparing) [self measureOpen];
+     else if (_testing) [self beginTests];
+     #endif
+ }
+--- a/tests/AppTest.inc
++++ b/tests/AppTest.inc
+@@ -1,5 +1,49 @@
+ // This is compiled only into the development test bundle, with its own
+ // defaults domain. Test the real Blood event loop, renderer and AppKit adapters.
++- (void)measurePlayback {
++    // Only two snapshots. A separate process samples CPU and footprint.
++    double length=atof(getenv("EMBER_PLAYBACK_BENCH"));
++    if (length<1 || length>300) exit(2);
++    // Optional real preview and seek during warm-up, before either counter.
++    __block BOOL previewed=getenv("EMBER_BENCH_PREVIEW")==NULL;
++    if (!previewed) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{
++            [self->_line.thumb request:5.5 completion:^(NSImage *still){ previewed=still.size.width>0; }];
++            [self->_movie seek:10.5];
++        });
++    }
++    if (getenv("EMBER_VISIBLE")) dispatch_async(dispatch_get_main_queue(), ^{ [self->_window orderFrontRegardless]; });
++    for (int i=0;i<2;i++) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(4+i*length)*NSEC_PER_SEC),dispatch_get_main_queue(),^{
++            ReelMedia *movie=self->_movie;
++            double at=clock_gettime_nsec_np(CLOCK_REALTIME)/1e9, time=movie.time;
++            if (!movie.playing || movie.error || !movie.ready || !previewed ||
++                time<(getenv("EMBER_BENCH_PREVIEW") ? 12 : 2)) {
++                NSLog(@"Playback failed at %.3f %@",time,movie.error); exit(1);
++            }
++            BOOL visible=(self->_window.occlusionState&NSWindowOcclusionStateVisible)!=0;
++            AVSampleBufferVideoRenderer *renderer=movie.layer.sampleBufferRenderer;
++            [renderer loadVideoPerformanceMetricsWithCompletionHandler:^(AVVideoPerformanceMetrics *m) {
++                dispatch_async(dispatch_get_main_queue(),^{
++                    printf("%.9f,%.6f,%d,%d,%ld,%ld,%ld,%f\n",at,time,visible,self->_hidden,
++                        m?(long)m.totalNumberOfFrames:-1L,m?(long)m.numberOfDroppedFrames:-1L,
++                        m?(long)m.numberOfCorruptedFrames:-1L,m?m.totalAccumulatedFrameDelay:-1.);
++                    fflush(stdout);
++                    if (i) {
++                        CVPixelBufferRef frame=[renderer copyDisplayedPixelBuffer];
++                        if (!frame) { NSLog(@"Missing last picture"); exit(1); }
++                        printf("%zux%zu\n",CVPixelBufferGetWidth(frame),CVPixelBufferGetHeight(frame));
++                        CVPixelBufferRelease(frame);
++                        [self->_prefs removePersistentDomainForName:[NSString stringWithFormat:@"dev.ember.test.%d",getpid()]];
++                        fflush(stdout);
++                        [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0];
++                    }
++                });
++            }];
++        });
++    }
++}
++
+ - (void)beginTests {
+     if (getenv("EMBER_LONG")) { [self testLongTimeline]; return; }
+     __block NSInteger step=0;

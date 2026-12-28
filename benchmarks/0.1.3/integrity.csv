@@ -1,0 +1,8 @@
+clip,decoder_test,matched,requested,median_seek_ms,p95_seek_ms,max_seek_ms,distinct_at_half_speed,reversed,max_clock_offset_ms
+Everyday.mp4,normal,115,115,28.2,46.0,53.1,166,0,6.0
+Everyday.mkv,normal,115,115,29.9,44.1,51.8,166,0,20.7
+Bench-VP9.webm,normal,115,115,31.1,48.5,65.0,166,0,6.9
+paired.mkv,normal,25,25,52.6,103.2,106.4,,,
+paired.mp4,normal,25,25,58.7,107.1,121.4,,,
+paired.mp4,rejected_at_open,25,25,67.3,131.9,169.2,,,
+paired.mkv,rejected_on_seek,25,25,80.5,168.7,190.4,,,

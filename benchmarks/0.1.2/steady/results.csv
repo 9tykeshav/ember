@@ -1,0 +1,9 @@
+build,clip,run,cpu_percent_of_core,median_footprint_MB,peak_footprint_MB,span_s,playhead_delta_s,frames,drops,corrupt,frame_delay_s,pixels,occlusion_visible,controls_hidden,samples
+baseline,Bench-4K.mp4,1,3.922,99.239,99.845,11.8006,12.0001,360,0,0,0.0,3840x2160,1,1,60
+current,Bench-4K.mp4,1,2.701,27.502,28.263,11.7992,12.0001,360,0,0,0.0,3840x2160,1,1,60
+baseline,Bench-4K.mkv,1,6.853,98.731,99.468,11.7977,12.0098,360,0,0,0.0,3840x2160,1,1,60
+current,Bench-4K.mkv,1,3.147,27.592,27.772,11.7971,12.0,363,0,0,0.0,3840x2160,1,1,60
+current,Bench-4K.mkv,2,3.414,27.592,27.756,11.7963,12.0,360,0,0,0.0,3840x2160,1,1,60
+baseline,Bench-4K.mkv,2,5.761,98.731,99.911,11.7995,12.0032,360,0,0,0.0,3840x2160,1,1,60
+current,Bench-4K.mp4,2,3.209,28.018,28.296,11.8005,11.9455,360,0,0,0.0,3840x2160,1,1,60
+baseline,Bench-4K.mp4,2,5.741,98.846,99.714,11.7979,12.0,360,0,0,0.0,3840x2160,1,1,60

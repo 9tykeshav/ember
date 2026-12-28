@@ -1,0 +1,48 @@
+namespace ember
+
+// Keep an episode's language and track purpose together. A full subtitle
+// track outranks a forced-only one unless the viewer requested that role.
+@budget(max_heap_allocs: 0)
+@export("ember_track_score")
+pub fn track_score(language_match: i64, role: i64, wanted: i64, standard: bool) -> i64 {
+    if language_match < 0 { return -1 }
+    let rank: i64 = if role == wanted { 100 } else if role == 0 { 30 } else { 0 }
+    if standard { rank + 1 } else { rank }
+}
+
+test "avoid commentary, prefer requested forced translations and never guess a missing language" {
+    assert track_score(-1, 0, 0, true) < 0
+    assert track_score(1, 0, 0, false) > track_score(1, 2, 0, true)
+    assert track_score(1, 1, 1, false) > track_score(1, 0, 1, true)
+    assert track_score(0, 0, 0, true) > track_score(0, 0, 0, false)
+}
+
+// A diagonal trackpad swipe picks a single axis once the direction is
+// clear. Returning 0 defers the decision without losing fractional deltas.
+@budget(max_heap_allocs: 0)
+@export("ember_scroll_axis")
+pub fn scroll_axis(x: i64, y: i64) -> i64 {
+    if x < 4 && y < 4 { return 0 }
+    if x < 10 && y < 10 && x - y < 2 && y - x < 2 { return 0 }
+    if x > y { 1 } else { 2 }
+}
+
+test "ignore micro movement and avoid accidental changes on diagonals" {
+    assert scroll_axis(2, 0) == 0
+    assert scroll_axis(5, 5) == 0
+    assert scroll_axis(7, 5) == 1
+    assert scroll_axis(1, 14) == 2
+}
+
+priv fn next_notice(ms: i64, duration: i64, next: i64, index: i64) -> i64 {
+    if next < 0 || next == index || duration < 20000 || ms >= duration { return -1 }
+    duration - 8000
+}
+
+test "offer the next item only when another movie is coming" {
+    assert next_notice(500, 60000, 2, 1) == 52000
+    assert next_notice(300, 15000, 2, 1) == -1
+    assert next_notice(60000, 60000, 2, 1) == -1
+    assert next_notice(0, 60000, 1, 1) == -1
+    assert next_notice(0, 60000, -1, 1) == -1
+}

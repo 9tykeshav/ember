@@ -1,0 +1,99 @@
+ok: built ember -> build/core/libember.a
+build/EmberTests.app: replacing existing signature
+484K	build/EmberTests.app/Contents/MacOS/Ember
+6.2M	build/EmberTests.app
+PASS subtitle appeared and cleared with 2 timed UI updates while hidden
+PASS simultaneous English and Spanish, visibility, zoom, fit, precision, fine speed and chapters
+PASS packaged sample, thumbnail, embedded captions, search, preview twice, restore paused position, replay
+PASS paused AirPlay sheet handoff and return
+PASS queue, app resume, bookmark, track switch, sidecar file, MP4, MKV, VP9 WebM, loop and private playback
+PASS unreadable file recovery, displayed frame after 49 ms
+ok: check
+ok: 0 lint findings
+ok listed=0 picked=36 executed=36 passed=36 failed=0 skipped=0 refused=0
+ok: built ember -> build/core/libember.a
+PASS build/fixtures/paired.mkv first displayed 203ms, paused seek 23ms, 2 cues, (
+    "English \U00b7 AAC",
+    "French \U00b7 AAC"
+)
+PASS build/fixtures/paired.mkv 25/25 reference frame matches, paused seek median 62.7 ms, p95 101.2 ms, max 101.6 ms
+PASS build/fixtures/paired.mkv 12 timeline previews, 3 distinct images in 45.9 ms
+PASS build/fixtures/paired.mp4 first displayed 61ms, paused seek 29ms, 2 cues, (
+    "English \U00b7 AAC",
+    "French \U00b7 AAC"
+)
+PASS build/fixtures/paired.mp4 25/25 reference frame matches, paused seek median 67.2 ms, p95 103.6 ms, max 106.0 ms
+PASS build/fixtures/paired.mp4 12 timeline previews, 3 distinct images in 38.9 ms
+error The file is unreadable or its container isn’t supported.
+PASS invalid input reported an error
+PASS AirPlay sheet, unavailable media, cancellation, muted playback, seek, rate and return
+PASS paired.mp4 pcm 288000 stereo frames, maximum sample error 0
+PASS paired.mkv pcm 289792 stereo frames, maximum sample error 0
+PASS stereo-48000.mp4 aac 288000 stereo frames, maximum sample error 2.554967e-06
+PASS stereo-48000.mp4 recovery 288000 stereo frames, maximum sample error 0
+PASS stereo-48000.mp4 read-ahead 288000 stereo frames, maximum sample error 0
+PASS stereo-48000.mp4 midstream recovery
+PASS stereo.mkv aac 266240 stereo frames, maximum sample error 2.263136e-06
+PASS stereo.mkv recovery 266240 stereo frames, maximum sample error 0
+PASS audio kept up during the VFR hold, 143 checks
+PASS hold.mp4 aac 342000 stereo frames, maximum sample error 2.554967e-06
+PASS build/fixtures/paired.mp4 first displayed 179ms, paused seek 25ms, 2 cues, (
+    "English \U00b7 AAC",
+    "French \U00b7 AAC"
+)
+PASS build/fixtures/paired.mp4 25/25 reference frame matches, paused seek median 83.6 ms, p95 201.7 ms, max 214.8 ms
+PASS build/fixtures/paired.mp4 12 timeline previews, 3 distinct images in 46.7 ms
+PASS automatic recovery after 2 native decoder rejections
+PASS build/fixtures/paired.mkv first displayed 156ms, paused seek 33ms, 2 cues, (
+    "English \U00b7 AAC",
+    "French \U00b7 AAC"
+)
+PASS build/fixtures/paired.mkv 25/25 reference frame matches, paused seek median 80.0 ms, p95 213.5 ms, max 215.5 ms
+PASS build/fixtures/paired.mkv 12 timeline previews, 3 distinct images in 44.0 ms
+PASS automatic recovery after 2 native decoder rejections
+PASS build/fixtures/Dolby.mkv first displayed 154ms, paused seek 25ms, 2 cues, (
+    "English \U00b7 AC3",
+    "French \U00b7 AC3"
+)
+PASS build/fixtures/Voices.webm first displayed 59ms, paused seek 3ms, 0 cues, (
+    "English \U00b7 OPUS",
+    "French \U00b7 OPUS"
+)
+Long.mkv ready with all 3600 lines and 12 chapters after 418 ms
+Long.mkv query to result list in 10.7 ms (10 ms polling)
+PASS Long.mkv track and speed, search near end, preview, resume protection, undo scrub, reopen, EOF
+Long.mp4 ready with all 3600 lines and 12 chapters after 609 ms
+Long.mp4 query to result list in 10.8 ms (10 ms polling)
+PASS Long.mp4 track and speed, search near end, preview, resume protection, undo scrub, reopen, EOF
+name                                     median ns/iter  p95 ns/iter  peak RSS
+------------------------------------------------------------------------------
+captions.bench_search_first                       63762        72930   2.8 MiB
+captions.bench_search_transcript                  95285        99960   2.3 MiB
+captions.bench_search_transcript_cached           28188        28637   2.6 MiB
+captions.bench_search_typing                    2386448      2618948   2.5 MiB
+captions.bench_search_typing_cached              680807       694797   2.7 MiB
+bench: 5 benchmarks (-O3)
+current FullHD.mp4 252.7 ms
+current paired.mkv 232.1 ms
+current paired.mp4 242.5 ms
+current paired.mp4 249.4 ms
+current paired.mkv 243.6 ms
+current FullHD.mp4 211.7 ms
+current FullHD.mp4 225.8 ms
+current paired.mkv 233.7 ms
+current paired.mp4 221.0 ms
+current paired.mp4 211.9 ms
+current paired.mkv 223.0 ms
+current FullHD.mp4 244.3 ms
+current FullHD.mp4 233.3 ms
+current paired.mkv 230.7 ms
+current paired.mp4 258.1 ms
+current paired.mp4 216.0 ms
+current paired.mkv 224.5 ms
+current FullHD.mp4 241.2 ms
+current FullHD.mp4 227.7 ms
+current paired.mkv 228.2 ms
+current paired.mp4 228.7 ms
+current FullHD.mp4 median 233.3 ms, worst 252.7 ms
+current paired.mkv median 230.7 ms, worst 243.6 ms
+current paired.mp4 median 228.7 ms, worst 258.1 ms

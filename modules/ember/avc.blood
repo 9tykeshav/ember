@@ -1,0 +1,140 @@
+namespace ember
+
+// Bounded H.264 sequence parameter set reader. It only recognizes the
+// 8-bit progressive High Profile subset used by the packet renderer.
+// Incomplete or unfamiliar records always take the ordinary FFmpeg probe.
+@derive(Copy)
+priv struct Sps {
+    at: u64 = 0
+    zeros: u64 = 0
+    left: u64 = 0
+    byte: u64 = 0
+    bad: bool = false
+}
+
+priv fn read_bits(bytes: [u8], mut s: Sps, count: u64) -> u64 {
+    let value: u64 = 0
+    for _ in 0..count {
+        if s.left == 0 {
+            if s.at >= bytes.len() {
+                s.bad = true
+                return 0
+            }
+            let next = bytes[s.at].to_u64()
+            s.at += 1
+            if s.zeros == 2 && next <= 3 {
+                if next != 3 || s.at >= bytes.len() || bytes[s.at] > 3 {
+                    s.bad = true
+                    return 0
+                }
+                next = bytes[s.at].to_u64()
+                s.at += 1
+                s.zeros = 0
+            }
+            s.zeros = if next == 0 { s.zeros + 1 } else { 0 }
+            s.byte = next
+            s.left = 8
+        }
+        s.left -= 1
+        value = value * 2 + ((s.byte >> s.left) & 1)
+    }
+    value
+}
+
+priv fn golomb(bytes: [u8], mut s: Sps) -> u64 {
+    let zeros: u64 = 0
+    while read_bits(bytes, mut s, 1) == 0 {
+        if s.bad || zeros >= 15 {
+            s.bad = true
+            return 0
+        }
+        zeros += 1
+    }
+    (1 << zeros) - 1 + read_bits(bytes, mut s, zeros)
+}
+
+// Return 0 for a full probe. Otherwise the low three bits are reorder
+// depth plus one. The upper bits identify the supported color description.
+@budget(max_heap_allocs: 0)
+@export("ember_avc_probe")
+pub fn avc_probe(avcc: [u8], width: i64, height: i64) -> i64 {
+    if avcc.len() < 16 || avcc.len() > 1024 || width <= 0 || height <= 0 ||
+        avcc[0] != 1 || avcc[1] != 100 || avcc[2] != 0 || avcc[3] < 10 || avcc[3] > 52 ||
+        avcc[4] != 255 || avcc[5] != 225 { return 0 }
+    let end = 8 + 256 * avcc[6].to_u64() + avcc[7].to_u64()
+    if end < 14 || end + 5 > avcc.len() || avcc[end] != 1 { return 0 }
+    let size = 256 * avcc[end + 1].to_u64() + avcc[end + 2].to_u64()
+    let tail = end + 3 + size
+    if size < 2 || tail > avcc.len() || (avcc[end + 3] & 159) != 8 || avcc[end + 3] == 8 ||
+        (avcc[end + 4] & 192) != 192 { return 0 }
+    // Single PPS referring to SPS 0. No extra parameter sets or bit depths.
+    if tail != avcc.len() && (tail + 4 != avcc.len() || avcc[tail] != 253 ||
+        avcc[tail + 1] != 248 || avcc[tail + 2] != 248 || avcc[tail + 3] != 0) { return 0 }
+    if (avcc[8] & 159) != 7 || avcc[8] == 7 || avcc[9] != 100 || avcc[10] != 0 || avcc[11] != avcc[3] { return 0 }
+    let b = avcc[12..end]
+    let s = Sps {}
+    // SPS 0, 4:2:0, 8-bit luma and chroma, no bypass or scaling lists.
+    if golomb(b, mut s) != 0 || golomb(b, mut s) != 1 || golomb(b, mut s) != 0 ||
+        golomb(b, mut s) != 0 || read_bits(b, mut s, 2) != 0 { return 0 }
+    if golomb(b, mut s) > 12 || golomb(b, mut s) != 0 || golomb(b, mut s) > 12 { return 0 }
+    let refs = golomb(b, mut s)
+    if refs == 0 || refs > 16 || read_bits(b, mut s, 1) != 0 { return 0 }
+    let w = (golomb(b, mut s) + 1) * 16
+    let h = (golomb(b, mut s) + 1) * 16
+    if read_bits(b, mut s, 2) != 3 { return 0 }
+    if read_bits(b, mut s, 1) != 0 {
+        let x = golomb(b, mut s) + golomb(b, mut s)
+        let y = golomb(b, mut s) + golomb(b, mut s)
+        if x * 2 >= w || y * 2 >= h { return 0 }
+        w -= x * 2
+        h -= y * 2
+    }
+    if w.to_i64() != width || h.to_i64() != height || read_bits(b, mut s, 1) != 1 { return 0 }
+    // VUI: square or unspecified pixel aspect ratio, no overscan, SDR.
+    if read_bits(b, mut s, 1) == 1 && read_bits(b, mut s, 8) != 1 { return 0 }
+    if read_bits(b, mut s, 1) != 0 { return 0 }
+    let color: i64 = 0
+    if read_bits(b, mut s, 1) == 1 {
+        if read_bits(b, mut s, 5) != 21 { return 0 }
+        let cicp = read_bits(b, mut s, 24)
+        if cicp != 0x020201 && cicp != 0x010101 { return 0 }
+        color = if cicp == 0x020201 { 8 } else { 16 }
+    }
+    if read_bits(b, mut s, 1) != 0 { return 0 }
+    if read_bits(b, mut s, 1) == 1 {
+        if read_bits(b, mut s, 32) == 0 || read_bits(b, mut s, 32) == 0 { return 0 }
+        let _ = read_bits(b, mut s, 1)
+    }
+    // No HRD parameters or picture structure signaling. Require an explicit
+    // reorder bound and consume the RBSP stop bit and all zero padding.
+    if read_bits(b, mut s, 4) != 1 { return 0 }
+    let _ = read_bits(b, mut s, 1)
+    for _ in 0..4 {
+        if golomb(b, mut s) > 16 { return 0 }
+    }
+    let depth = golomb(b, mut s)
+    let buffer = golomb(b, mut s)
+    if depth > 4 || depth > buffer || buffer < refs || buffer > 16 { return 0 }
+    if read_bits(b, mut s, 1) != 1 || s.at != b.len() { return 0 }
+    let padding = s.left
+    if read_bits(b, mut s, padding) != 0 || s.bad { return 0 }
+    color + depth.to_i64() + 1
+}
+
+test "AVC order, dimensions, color and truncated configuration" {
+    let sample: Vec<u8> = [0x01, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x1e, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x5a, 0x81, 0x01, 0x00, 0xa0, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x07, 0x81, 0xe3, 0x06, 0x32, 0xc0, 0x01, 0x00, 0x05, 0x68, 0xef, 0x84, 0xf2, 0xc0, 0xfd, 0xf8, 0xf8, 0x00]
+    assert avc_probe(sample, 1920, 1080) == 11
+    assert avc_probe(sample, 1920, 1088) == 0
+    for i in 0..sample.len() - 4 {
+        assert avc_probe(sample[0..i], 1920, 1080) == 0
+    }
+    sample[12] = 0
+    assert avc_probe(sample, 1920, 1080) == 0
+}
+
+test "AVC no color description and absent reorder bound" {
+    let simple: Vec<u8> = [0x01, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x1b, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xc8, 0x3c, 0x60, 0xc6, 0x58, 0x01, 0x00, 0x04, 0x68, 0xef, 0x8f, 0xcb, 0xfd, 0xf8, 0xf8, 0x00]
+    assert avc_probe(simple, 1920, 1080) == 3
+    let unknown: Vec<u8> = [0x01, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x10, 0x27, 0x64, 0x00, 0x28, 0xac, 0x56, 0x80, 0x78, 0x02, 0x27, 0xe5, 0x9a, 0x81, 0x01, 0x00, 0x81, 0x01, 0x00, 0x04, 0x28, 0xee, 0x3c, 0xb0, 0xfd, 0xf8, 0xf8, 0x00]
+    assert avc_probe(unknown, 1920, 1080) == 0
+}

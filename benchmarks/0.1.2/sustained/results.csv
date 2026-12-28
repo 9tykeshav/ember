@@ -1,0 +1,2 @@
+build,clip,run,cpu_percent_of_core,median_footprint_MB,peak_footprint_MB,span_s,playhead_delta_s,frames,drops,corrupt,frame_delay_s,pixels,occlusion_visible,controls_hidden,samples
+current,Bench-Tones.mp4,1,3.576,28.509,28.902,59.8003,59.9822,1797,0,0,0.0,3840x2160,1,1,300

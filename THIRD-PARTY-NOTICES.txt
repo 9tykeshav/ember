@@ -1,0 +1,39 @@
+FFmpeg 8.1.4
+Copyright © the FFmpeg developers
+https://ffmpeg.org/
+
+This application uses the FFmpeg libraries libavcodec, libavformat, libavutil,
+libswresample and libswscale under the GNU Lesser General Public License,
+version 2.1 or later. The complete license is in FFmpeg-LGPL-2.1.txt.
+
+The application dynamically links these libraries as one replaceable file,
+libembermedia.1.dylib. The upstream source is unmodified. You may modify
+and replace the libraries and reverse engineer the application to debug
+such modifications as permitted by the LGPL.
+The libraries come without any warranty. FFmpeg is a trademark of Fabrice
+Bellard.
+
+The corresponding source archive is ffmpeg-8.1.4.tar.xz. The source and
+the build script are available with this project. Upstream also provides
+the identical archive at https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+SHA-256 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+
+To rebuild on an Apple silicon Mac with the Xcode command line tools,
+run scripts/build-media.sh from the project root. The script downloads
+and verifies the source, then builds .tools/av/lib/libembermedia.1.dylib.
+The exported functions are listed in scripts/media.exports. Replace
+libembermedia.1.dylib inside Contents/Frameworks of your local app copy.
+Re-sign the bundle locally after replacement.
+
+This software is based in part on the work of the Independent JPEG Group.
+The JPEG source files distributed in FFmpeg are unchanged.
+
+dav1d 1.6.0
+Copyright © 2018-2025, VideoLAN and dav1d authors
+https://www.videolan.org/projects/dav1d.html
+
+The shared media library includes dav1d for software AV1 decoding.
+See dav1d-LICENSE.txt for the complete two-clause BSD license.
+The source package includes the unmodified dav1d-1.6.0.tar.xz archive.
+https://download.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1.6.0.tar.xz
+SHA-256 bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7

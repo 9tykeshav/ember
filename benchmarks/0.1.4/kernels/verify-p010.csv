@@ -1,0 +1,7 @@
+clip,pictures,method,samples,nonzero_low_two_bits,mismatches
+AV1-10.mkv,4,swscale,5529600,1666212,0
+AV1-10.mkv,4,Blood,5529600,1666212,0
+Closed10.mkv,4,swscale,12441600,7818470,0
+Closed10.mkv,4,Blood,12441600,7818470,0
+Cinema10.mp4,4,swscale,49766400,36576666,0
+Cinema10.mp4,4,Blood,49766400,36576666,0

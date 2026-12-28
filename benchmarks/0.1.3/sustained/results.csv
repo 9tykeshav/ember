@@ -1,0 +1,3 @@
+build,clip,run,cpu_percent_of_core,median_footprint_MB,peak_footprint_MB,span_s,playhead_delta_s,frames,drops,corrupt,frame_delay_s,pixels,occlusion_visible,controls_hidden,samples
+current,Everyday.mkv,1,3.907,33.474,33.637,29.8015,30.0,900,0,0,0.0,1920x1080,1,1,150
+current,Everyday.mp4,1,3.684,36.636,36.865,29.7951,29.9845,900,0,0,0.0,1920x1080,1,1,150

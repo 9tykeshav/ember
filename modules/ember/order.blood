@@ -1,0 +1,46 @@
+namespace ember
+
+// Matroska can carry presentation timestamps only. Keep the largest D
+// timestamps in descending order, where D is the explicit reorder depth.
+// Each insertion returns the smallest of the D + 1 candidates. On reset
+// the caller fills all slots with its missing timestamp sentinel. No
+// frame-rate assumption is needed after those first D packets.
+@budget(max_heap_allocs: 0)
+@export("ember_order_time")
+pub fn order_time(mut window: [i64], pts: i64) -> i64 {
+    let stamp = pts
+    for i in 0..window.len() {
+        if stamp > window[i] {
+            let displaced = window[i]
+            window[i] = stamp
+            stamp = displaced
+        }
+    }
+    stamp
+}
+
+test "a decode window follows irregular presentation times in stream units" {
+    let queue: Vec<i64> = [-1, -1]
+    assert order_time(mut queue, 21) == -1
+    assert order_time(mut queue, 154) == -1
+    assert order_time(mut queue, 88) == 21
+    assert order_time(mut queue, 54) == 54
+    assert order_time(mut queue, 121) == 88
+    assert order_time(mut queue, 254) == 121
+    assert order_time(mut queue, 188) == 154
+    // A late, impossible timestamp is visible to the caller, which falls
+    // back to decoding in presentation order instead of silently fixing it.
+    assert order_time(mut queue, 33) == 33
+}
+
+test "bounded reorder handles no delay, four references and an open group" {
+    let zero: Vec<i64> = []
+    assert order_time(mut zero, 10000) == 10000
+    let queue: Vec<i64> = [-1, -1, -1, -1]
+    assert order_time(mut queue, 2000) == -1
+    assert order_time(mut queue, 1933) == -1
+    assert order_time(mut queue, 1900) == -1
+    assert order_time(mut queue, 1966) == -1
+    assert order_time(mut queue, 2133) == 1900
+    assert order_time(mut queue, 2067) == 1933
+}

@@ -1,0 +1,6 @@
+.DS_Store
+.tools/
+build/
+dist/
+ffbuild/
+__pycache__/

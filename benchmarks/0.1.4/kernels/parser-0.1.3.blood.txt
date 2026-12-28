@@ -1,0 +1,207 @@
+namespace captions
+
+/// Milliseconds on the presentation timeline. The end is exclusive.
+pub struct Cue {
+    pub start: i64
+    pub end: i64
+    pub text: str
+}
+
+priv fn digits(s: str) -> i64 {
+    if s.is_empty() || s.len() > 6 { return -1 }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_digit(c) { return -1 }
+        n = n * 10 + c.to_i64() - 48
+    }
+    n
+}
+
+/// SRT commas, WebVTT dots, ASS centiseconds and short seek times.
+pub fn timestamp(text: str) -> i64 {
+    if text.len() > 64 { return -1 }
+    let parts = text.trim().replace(",", ".").split(".")
+    if parts.len() == 0 || parts.len() > 2 { return -1 }
+    let fields = parts[0].split(":")
+    if fields.len() == 0 || fields.len() > 3 { return -1 }
+    let seconds: i64 = 0
+    for i in 0..fields.len() {
+        let value = digits(fields[i])
+        if value < 0 || (i > 0 && value >= 60) { return -1 }
+        seconds = seconds * 60 + value
+    }
+    let ms = seconds * 1000
+    if parts.len() == 1 { return ms }
+    let value = digits(parts[1])
+    if value < 0 { return -1 }
+    let scale = match parts[1].len() {
+        1 => 100
+        2 => 10
+        3 => 1
+        _ => { return -1 }
+    }
+    ms + value * scale
+}
+
+priv fn tag(s: str) -> bool {
+    let label = s.strip_prefix("/") ?? s.clone()
+    let name = label.splitn(" ", 2)[0].splitn(".", 2)[0].lower()
+    name == "i" || name == "b" || name == "u" || name == "s" ||
+        name == "font" || name == "v" || name == "c" || name == "lang" ||
+        name == "ruby" || name == "rt" ||
+        (label.contains(":") && timestamp(label) >= 0)
+}
+
+/// Display and search share the same visible plain text. No HTML execution.
+pub fn plain(text: str) -> str {
+    if !text.contains("<") && !text.contains("\\") && !text.contains("&") {
+        return text.trim()
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '<' || (b == '{' && i + 1 < text.len() && text.byte(i+1) == '\\') {
+            let terminator = if b == '<' { '>' } else { '}' }
+            let j = i + 1
+            while j < text.len() && j - i < 512 && text.byte(j) != terminator { j += 1 }
+            if j < text.len() && text.byte(j) == terminator {
+                let inner = text[i+1..j]
+                if b == '{' || tag(inner) {
+                    i = j + 1
+                    continue
+                }
+                if inner == "br" || inner == "br/" || inner == "br /" {
+                    out.push("\n")
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        let d = std.text.decode_char(text, i)
+        out.push_char(d.c)
+        i += d.len
+    }
+    out.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&apos;", "'").replace("&#39;", "'").replace("&nbsp;", " ")
+        .replace("&amp;", "&").trim()
+}
+
+priv fn insert(mut list: Vec<Cue>, start: i64, end: i64, text: str) {
+    if start < 0 || end <= start || text.is_empty() { return }
+    let content = plain(text)
+    if !content.is_empty() {
+        list.push(Cue { start: start, end: end, text: move content })
+    }
+}
+
+/// Parses SRT, WebVTT or standard ASS dialogue, skipping invalid blocks.
+pub fn parse(text: str) -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    // Scan one line at a time. Even a corrupt file consisting entirely of
+    // newlines must not expand into a vector of millions of strings.
+    let source = text.replace("\r\n", "\n").replace("\r", "\n")
+    let bytes: [u8] = source
+    let at: u64 = if source.starts_with(std.text.from_scalar(65279)) { 3 } else { 0 }
+    let start: i64 = -1
+    let end: i64 = -1
+    let body = ""
+    let note = false
+    while at < bytes.len() {
+        let from = at
+        let to = std.bytes.next_line(bytes, mut at)
+        let row = source[from..to].trim()
+        if note {
+            if row.is_empty() { note = false }
+            continue
+        }
+        if start < 0 && (row == "NOTE" || row.starts_with("NOTE ") || row.starts_with("NOTE\t")) {
+            note = true
+            continue
+        }
+        if row.is_empty() || row.contains("-->") {
+            insert(mut cues, start, end, body)
+            body = ""
+            start = -1
+            if !row.is_empty() && row.len() <= 4096 {
+                let times = row.splitn("-->", 2)
+                let tail = times[1].split_whitespace()
+                if tail.len() > 0 && times[0].contains(":") && tail[0].contains(":") {
+                    start = timestamp(times[0])
+                    end = timestamp(tail[0])
+                }
+            }
+        } else if start >= 0 {
+            if body.len() + row.len() > 65536 {
+                start = -1
+                body = ""
+                continue
+            }
+            if !body.is_empty() { body.push("\n") }
+            body.push(row)
+        } else if row.starts_with("Dialogue:") && row.len() <= 65536 {
+            let cols = row.splitn(",", 10)
+            if cols.len() == 10 {
+                insert(mut cues, timestamp(cols[1]), timestamp(cols[2]), cols[9])
+            }
+        }
+    }
+    insert(mut cues, start, end, body)
+    cues.sort_by { a, b => a.start.cmp(b.start) }
+    move cues
+}
+
+/// First cue that starts strictly after this instant, or the cue count.
+pub fn upper_bound(cues: Vec<Cue>, ms: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = cues.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cues[mid].start <= ms { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Latest cue at this instant. Look back across nearby overlaps, bounded
+/// to keep pathological files from slowing the per-frame playback path.
+pub fn active(cues: Vec<Cue>, ms: i64) -> i64 {
+    let upper = upper_bound(cues, ms)
+    let i = upper
+    while i > 0 && upper - i < 32 {
+        i -= 1
+        if cues[i].end > ms { return i.to_i64() }
+    }
+    -1
+}
+
+/// Last completed line, even in the gap before the next one.
+pub fn replay(cues: Vec<Cue>, ms: i64) -> i64 {
+    let i = upper_bound(cues, ms)
+    while i > 0 {
+        i -= 1
+        if cues[i].end <= ms { return i.to_i64() }
+    }
+    -1
+}
+
+/// Results preserve timeline order and a blank query lists the transcript.
+pub fn search(cues: Vec<Cue>, query: str, limit: u64) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    let needle = query.trim().lower()
+    for i in 0..cues.len() {
+        if hits.len() >= limit { break }
+        if needle.is_empty() || matches(cues[i].text, needle) {
+            hits.push(i)
+        }
+    }
+    move hits
+}
+
+priv fn matches(text: str, needle: str) -> bool {
+    if text.is_ascii() && !text.contains("\n") {
+        return (try text.find_fold_from(needle, 0)).is_ok()
+    }
+    text.lower().replace("\n", " ").contains(needle)
+}

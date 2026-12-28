@@ -1,0 +1,22 @@
+--- a/native/App.m
++++ b/native/App.m
+@@ -231,7 +231,8 @@
+     [_stage registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+     __weak App *weak=self;
+     _stage.files=^(NSArray *urls){ [weak files:urls]; };
+-    _stage.activity=^{ [weak showControls]; };
++    if (!_testing) _stage.activity=^{ [weak showControls]; };
++    if (_testing) _window.ignoresMouseEvents=YES;
+     _stage.magnify=^(CGFloat amount){ App *app=weak; if (app) [app setZoom:app->_zoom*(1+amount)]; };
+     _stage.pan=^BOOL(CGFloat dx,CGFloat dy) {
+         App *app=weak;
+--- a/tests/AppTest.inc
++++ b/tests/AppTest.inc
+@@ -3,6 +3,7 @@
+ - (void)measurePlayback {
+     // Only two snapshots. A separate process samples CPU and footprint.
+     double length=atof(getenv("EMBER_PLAYBACK_BENCH"));
++    if (getenv("EMBER_PINNED")) _keepControls=YES;
+     if (length<1 || length>300) exit(2);
+     // Optional real preview and seek during warm-up, before either counter.
+     __block BOOL previewed=getenv("EMBER_BENCH_PREVIEW")==NULL;

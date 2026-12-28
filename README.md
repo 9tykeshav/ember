@@ -1,0 +1,197 @@
+# Ember
+
+**Ember plays video on about 75% less CPU energy than QuickTime, and 75–92% less than IINA and VLC.** It is a 6 MB local video player for Apple silicon Macs, written in [Blood](https://github.com/anomalyco/blood) and Objective-C, with the codecs built in.
+
+| Compared with | CPU energy | Player memory | App size |
+| --- | ---: | ---: | ---: |
+| QuickTime | **74–79% less** | **54–60% less** | 7% larger |
+| IINA | **75–88% less** | **87–96% less** | **97% smaller** |
+| VLC | **77–92% less** | **64–75% less** | **96% smaller** |
+
+Measured with Ember 0.2.0 on an M2 MacBook Air. Ranges cover the test files each player could open. [How we measured](#how-we-measured) · [Full report](benchmarks/0.2.0/README.md) · [Every run](benchmarks/0.2.0/raw.csv)
+
+## Benchmarks
+
+Lower is better in every table. Values are medians, and percentages show how much less Ember used.
+
+### CPU energy
+
+Player plus the macOS video decoder service, in milliwatts.
+
+| Test file | Ember | QuickTime | IINA | VLC |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p H.264, MP4 | **7.2** | 34.1 (79% less) | 28.5 (75% less) | 31.7 (77% less) |
+| 4K HEVC, MP4 | **10.2** | 38.8 (74% less) | 58.1 (82% less) | 56.8 (82% less) |
+| 4K HEVC, MKV | **6.0** | Does not open | 49.0 (88% less) | 48.5 (88% less) |
+| VP9, WebM | **5.2** | Does not open | 22.9 (77% less) | 68.8 (92% less) |
+
+### Player memory
+
+Megabytes, excluding the separate macOS decoder service.
+
+| Test file | Ember | QuickTime | IINA | VLC |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p H.264, MP4 | **35.2** | 75.9 (54% less) | 431.9 (92% less) | 97.3 (64% less) |
+| 4K HEVC, MP4 | **30.3** | 75.8 (60% less) | 764.0 (96% less) | 100.8 (70% less) |
+| 4K HEVC, MKV | **30.4** | Does not open | 735.6 (96% less) | 98.2 (69% less) |
+| VP9, WebM | **30.6** | Does not open | 235.8 (87% less) | 123.1 (75% less) |
+
+### Player CPU time
+
+Percent of one core.
+
+| Test file | Ember | QuickTime | IINA | VLC |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p H.264, MP4 | 2.34 | **0.95** | 13.01 (82% less) | 9.31 (75% less) |
+| 4K HEVC, MP4 | 2.46 | **1.51** | 21.07 (88% less) | 11.84 (79% less) |
+| 4K HEVC, MKV | **2.56** | Does not open | 22.12 (88% less) | 14.54 (82% less) |
+| VP9, WebM | **2.42** | Does not open | 15.95 (85% less) | 32.28 (93% less) |
+
+QuickTime wins on CPU time and still uses more energy. macOS ran 89–96% of its work on the fast, power-hungry performance cores. Nearly all of Ember's work ran on efficiency cores.
+
+### App size
+
+| Ember | QuickTime | VLC | IINA |
+| ---: | ---: | ---: | ---: |
+| 5.98 MB | **5.59 MB** | 150.87 MB | 203.27 MB |
+
+QuickTime relies on codecs that ship with macOS. The IINA copy is a universal build that also contains Intel code.
+
+### How we measured
+
+We ran each player on an 8 GB M2 MacBook Air with macOS 27.2.1, on battery, on 28 December 2026. The clips were generated 30 fps SDR test patterns. Ember dropped no frames in ten runs.
+
+- This is a small sample, with two or three runs per player and file, on a Mac that was running other apps. The report lists the full ranges.
+- Energy comes from macOS per-process CPU counters. It excludes the GPU, the display and shared system services, so these numbers do not translate directly into battery life.
+- We measured IINA and VLC about 25 minutes before the final Ember and QuickTime runs.
+- The report also covers FFWD. We left it out here because we could not confirm that it was playing during the test.
+
+To repeat the test on your Mac, start with the [benchmark runner](tests/bench/players.py).
+
+## Why it uses so little
+
+- H.264 and HEVC video that qualifies stays compressed until it reaches Apple's own renderer, so Ember does not keep a second set of decoded frames.
+- Stereo sound at normal speed goes straight to Core Audio in buffers of up to 85 ms. Playback needs less CPU time, and the sound supplies the clock for the picture.
+- Blood code works out when the next subtitle, loop point or saved position is due. With the controls hidden, the interface sleeps until then.
+
+## Install
+
+Ember needs an Apple silicon Mac with macOS 15 or newer. Build it from source with the Xcode command line tools and Python 3:
+
+```sh
+./scripts/build.sh package
+open dist/Ember.app
+```
+
+The first build downloads its pinned compiler and codec sources. See [Build and test](#build-and-test) for details.
+
+It plays MP4, MOV, MKV, WebM and other common containers. All 21 combinations in the [format tests](benchmarks/formats/README.md) passed on 0.1.3. We have not rerun that set on 0.2.0.
+
+## Try it in 20 seconds
+
+1. Drop a movie on the window, or press **⌘O**. Tap **Space** to pause.
+2. Press **⌘F** and type a word from the dialogue, then use **↓** to step through the matches. Each one plays with a short lead-in. A gold mark on the timeline keeps your place.
+3. Press **Esc** to return to the exact point where you paused, or **Return** to keep watching the selected scene.
+4. Press **T** and choose **Second Subtitles** to see two languages at once. Press **R** to replay the last completed line.
+
+Find also accepts a chapter title, a bookmark or a timestamp such as `42:18` or `1:02:03`. It searches the current subtitle track in the open file. It reads the subtitle text on your Mac and does not use speech recognition or a cloud service.
+
+## Controls
+
+| Action | Shortcut or gesture |
+| --- | --- |
+| Open video, open folder, close video | ⌘O, ⇧⌘O, ⌘W |
+| Play or pause, momentary 2× | Tap Space, hold Space during playback |
+| Jump ten seconds, start over | ← / →, 0 |
+| Preview and fine scrub | Hover the timeline. Drag upward while scrubbing for smaller adjustments. ⌘Z undoes the last scrub. |
+| Volume, mute | ↑ / ↓, M |
+| Audio and subtitles, add subtitles | T, ⇧⌘S or drop an SRT, VTT, ASS or SSA file |
+| Toggle subtitles, change size, move earlier or later | S, − / =, [ / ] in 100 ms steps |
+| Frame step, loop start / end / clear | , / . while reviewing, L three times |
+| Bookmark, find, replay a line | B, ⌘F, R |
+| Queue, previous or next video | ⌘L, ⌘[ / ⌘] |
+| Previous or next chapter | ⌘← / ⌘→ |
+| Slower or faster by 0.05×, normal speed | ⌘− / ⌘=, ⌘0 |
+| Full screen, Picture in Picture, floating window | F, P, ⇧⌘M |
+| Fit, fill, zoom up to 4× | Framing button, or pinch. Drag to pan while zoomed. |
+| Zoom in, out, reset | ⇧⌘=, ⇧⌘−, ⇧⌘0 |
+| Rotate clockwise | ⇧⌘R |
+| Copy frame, video details | ⇧⌘C, ⌘I |
+| Private playback | ⇧⌘P or the eye button on the home screen |
+
+Select a speed between 0.25× and 4× from the player controls. Open multiple files together to queue them. A folder opens its top-level videos in natural filename order. Same-name subtitle files load automatically. Find thumbnails show nearby keyframes, so the actual scene can differ slightly.
+
+With the controls visible, the standard window keeps transport and time outside the picture. Full screen and the compact floating window use overlays. Under **View**, choose **Keep Controls Visible** to stop auto-hide, or **Show Milliseconds** for a finer time display. Time is relative to the movie. The display does not read camera timecode.
+
+**Playback → When Video Ends** offers Play Next, Stop, Repeat Video and Repeat Queue. Opening a single movie only queues that file. An active A–B loop takes priority. The queue lasts for the session. The playback policy sticks across launches.
+
+**Audio and Subtitles** lets you prefer a matching file over a saved track. The second track appears above the picture content in pale gold. It has independent 100 ms timing controls in its submenu. Swap places to change the primary language and search that transcript. Each track keeps its own delay when you swap. Two embedded tracks can be restored together. Ember does not remember the path of a manually added subtitle.
+
+### Watching outside the window
+
+- **P** uses the macOS Picture in Picture window. If macOS declines the request, Ember tries its own floating window. System PiP only receives the video layer. Use **⇧⌘M** for a floating window with Ember’s subtitles.
+- **View → AirPlay** opens Apple’s local player and route picker for eligible MOV, MP4 and M4V files. Select a device there. **Return to Ember** brings the position and play state back. The sheet uses system-compatible tracks in the file. External subtitles, the second caption overlay, loops and custom framing stay in Ember. The system player can have different codec support and device-specific behavior. Opening an MKV in Ember does not make it playable over AirPlay.
+- The tests cover actual system PiP start, pause, resume and stop on this Mac. AirPlay sheet tests cover local playback, rate, seek, cancellation and handoff. No physical receiver was tested.
+
+## What is saved
+
+Ember keeps up to 20 recent paths and up to 150 video records in local macOS preferences. Each record can hold a resume point, playback speed, audio and subtitle selections, subtitle timing and up to 250 bookmarks. Queue policy, time precision, control visibility and matching-subtitle preference are independent of file history. It skips resume during the first three seconds and the last 2.5 seconds. A search preview preserves the original resume point until you accept it.
+
+Enable **Private Playback** before opening a video to skip Ember history reads and writes and hide Now Playing metadata. macOS and Finder manage their own histories. Clear Ember's saved records with **File → Open Recent → Clear History and Bookmarks**. Thumbnail caches live in memory.
+
+## How the code is organized
+
+- `modules/ember` is the Blood application core. It declares the menus and player controls, consumes typed input values and UTF-8 events, and owns the queue, preview transaction, replay, resume policy, seek history, loops, volume and speed.
+- `modules/captions` contains the Blood text parser, current-line lookup, search, replay logic, tests and microbenchmarks.
+- `native/Bridge.m` links the compiled Blood static library into the application. The session runs on one worker. Input is coalesced where appropriate and old file callbacks are discarded.
+- `native/App.m` and `native/Views.m` implement the AppKit window, menus, accessibility labels, macOS media commands, storage and input. `native/ReelMedia.m` and `native/EmberThumb.m` handle decoding, playback timing and previews.
+- A single replaceable shared library packages the required parts of FFmpeg 8.1.4 and dav1d 1.6.0. The player uses VideoToolbox when available, plus AVFoundation renderers on a shared clock. Eligible stereo AAC passes to Core Media as compressed packets. For other sources the player mixes samples to stereo. FFmpeg only has the file protocol. AirPlay uses macOS services when requested. The app has no separate player process, browser runtime, analytics or account.
+- `scripts/art.swift` draws the landscape and icon at build time. `tests/media/Film.mkv` is a short original film used by the tests. Its narration was generated with OpenAI Sound and mixed into the animation as mono AAC. Swift and the FFmpeg command-line program are build or test tools only.
+
+## Build and test
+
+Use an Apple silicon Mac with Xcode command line tools and Python 3. Build with the macOS 26 or newer SDK for native glass. The first build fetches the pinned Blood 0.0.25 compiler, any missing FFmpeg and dav1d archives and three build-only wheels for Meson, Ninja and pkgconf. Downloads are verified against SHA-256 digests. Build dependencies remain inside the project. Run from the project root.
+
+```sh
+./scripts/build.sh package
+open dist/Ember.app
+```
+
+Packaging verifies the local ad hoc signature, unpacks the ZIP, checks the extracted app and creates a separate source ZIP including the unmodified FFmpeg and dav1d source archives. Release redistribution still needs a Developer ID signature, notarization and release review. See `THIRD-PARTY-NOTICES.txt` and the licenses in the app resources.
+
+For tests install Python 3 and a separate FFmpeg command-line tool with ffprobe, libx264, libvpx, libopus and Apple VideoToolbox encoding. Additional format and benchmark requirements are in their respective reports. Fixtures are generated in `build/fixtures`. The full run uses roughly 300 MB for generated media. The integration app uses an isolated preferences domain and muted playback.
+
+```sh
+./scripts/verify.sh
+./scripts/verify.sh --full
+python3 tests/formats.py
+./tests/verify-order.sh --all
+./tests/verify-rates.sh
+```
+
+The regular run includes Blood checks, unit tests, the macOS integration test, invalid input, timeline previews and two-track 4K playback. The full run adds muted AirPlay sheet checks, forced decoder recovery at open and seek, complete pre-render audio comparisons, a long-timeline exercise, transcript benchmarks and repeated fresh-process launches. For a quick rebuild, `./scripts/build.sh` produces the app alone.
+
+To compare builds, keep the previous test bundle in a separate directory before rebuilding. The following example uses ten rounds per file and reverses both file and build order in alternating rounds.
+
+```sh
+python3 tests/launch.py --baseline build/previous/EmberTests.app --runs 10 \
+    build/fixtures/FullHD.mp4 build/fixtures/paired.mkv build/fixtures/paired.mp4
+```
+
+## What the tests establish
+
+- The app test plays the test MKV, searches both dialogue matches, returns to the paused point and exercises replay with captions hidden. It opens queued H.264/AAC MP4 and MKV, loads a dropped subtitle file, changes audio, checks resume and privacy, plays VP9/Opus WebM, loops a segment and recovers from a missing file.
+- The seek test uses two six-second 3840 × 2160 Main 10 HEVC files with the same encoded picture and audio. It samples a grid of 3,600 luma values from the displayed frame and matches it to a sequential software decode. The intended frame must win at all 25 paused destinations per container. Timing includes polling and frame comparison. The audio test verifies nonzero decoded samples from both selected streams before the muted output stage. The full run compares all stereo samples from the default tracks against a separate FFmpeg decode. The frame-copy test also converts a full-size image with Core Image without modifying the clipboard.
+- The two-hour fixtures repeat an eight-second synthetic animation. Each file carries two AAC tracks, 12 chapters and 3,600 timed lines. The test starts at 42:18, searches near 1:59:56, cancels, undoes a scrub, reopens with the saved track and rate, and seeks near the end. This exercises long timelines without requiring a continuous two-hour viewing run.
+- Launch timing starts immediately before creating a new test process and ends at its first retrievable frame from an offscreen renderer. The full verification run uses seven launches per file. The [paired comparison](benchmarks/0.1.4/README.md) uses six per build and file. Both allow ordinary filesystem caching. Finder handoff, physical screen presentation and audible startup require separate measurement.
+- The order test compares 115 paused targets per clip with a sequential software decode, checks the exact end and looks for reversed pictures at half speed. Run without options for H.264 and VP9. Use `--all` to include HEVC, VP8 and AV1, with libx265 and libaom-av1 available in the fixture generator. It specifically tests the optimized paths on Apple silicon with hardware VP9 available.
+- The rate test checks clock advance, repeated seeks and decoder selection at 2× and 4×. It reports renderer frame drops separately. The six inputs include a video-only H.264 file from `tests/bench/everyday.sh`.
+- To exercise the actual macOS PiP window locally, run `EMBER_TEST=1 EMBER_VISIBLE=1 EMBER_PIP_TEST=1 build/EmberTests.app/Contents/MacOS/Ember build/bench-clips/Everyday.mp4` after the order test. The sample is muted. This is separate from unattended verification.
+
+## Known limits
+
+These results cover specific files. Codec profiles, corrupt media, variable frame rates and unusual timestamps can behave differently. Frame stepping uses the estimated frame rate. Subtitles keep bold, italic, underline, strikethrough and color. Other styling is dropped. Image-only subtitles, full ASS rendering, arbitrary streaming URLs, Chromecast and DLNA are outside this build. System PiP does not include the AppKit subtitle overlay. AV1 playback on this M2 uses software. High-resolution software decoding can require substantially more CPU. Hardware AV1 playback on later Macs still needs a device test. Audio output fidelity, long-term sync, HDR tone mapping, accessibility coverage, battery life and memory over extended playback still need real-world validation. The Blood toolchain is pre-alpha and the app runs outside the Mac App Sandbox.
+
+## More
+
+[Changelog](CHANGELOG.md) · [What people ask for in a video player](Player-demand.md) · [Early research](Mac-video-player-research.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

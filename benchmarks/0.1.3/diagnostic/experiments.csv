@@ -1,0 +1,5 @@
+choice,clip,run,cpu_percent_of_core,median_footprint_MB,peak_footprint_MB,span_s,playhead_delta_s,frames,drops,corrupt,frame_delay_s,pixels,occlusion_visible,controls_hidden,samples
+hz10,Everyday.mkv,1,3.517,33.342,33.965,13.8031,14.0332,421,2,0,0.0,1920x1080,1,1,70
+hz20,Everyday.mkv,1,4.177,33.646,33.883,13.8021,14.0017,420,3,0,0.0,1920x1080,1,1,70
+power,Everyday.mkv,1,3.754,33.687,33.916,21.8012,22.0,660,0,0,0.0,1920x1080,1,1,110
+raw,Everyday.mkv,1,6.87,38.602,38.7,21.8001,22.0,660,0,0,0.0,1920x1080,1,1,110

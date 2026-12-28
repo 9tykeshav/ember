@@ -1,0 +1,212 @@
+namespace captions
+
+// Offsets are UTF-8 byte positions during parsing. Only styled cues need
+// ranges. The ordinary text path does not allocate a span table.
+@derive(Copy)
+priv struct Run {
+    from: u64
+    to: u64
+    flags: u64
+}
+
+priv struct Line {
+    text: str = ""
+    runs: Vec<Run> = []
+    flags: u64 = 0
+    drawing: bool = false
+}
+
+priv fn append_visible(mut line: Line, part: str) {
+    if line.drawing || part.is_empty() { return }
+    let from = line.text.len()
+    line.text.push(part)
+    if line.flags == 0 { return }
+    let n = line.runs.len()
+    if n > 0 && line.runs[n-1].to == from && line.runs[n-1].flags == line.flags {
+        line.runs[n-1].to = line.text.len()
+    } else if n < 128 {
+        line.runs.push(Run { from, to: line.text.len(), flags: line.flags })
+    }
+}
+
+// Cocoa indexes UTF-16 units, including two for a supplementary scalar.
+// Count once, moving monotonically through the cue even with many styles.
+priv fn units(text: str) -> u64 {
+    if text.is_ascii() { return text.len() }
+    let count: u64 = 0
+    for c in text.chars() { count += if c > 65535 { 2 } else { 1 } }
+    count
+}
+
+// Each record is start,end,flags; with an exclusive UTF-16 end. Flags use
+// bits 0..3 for bold/italic/underline/strike and bit 4 for a 24-bit RGB
+// override stored above it. The body after the separator is always literal.
+priv fn spans(text: str, runs: Vec<Run>) -> str {
+    if runs.is_empty() { return "" }
+    let visible = text.trim_view()
+    if visible.is_empty() { return "" }
+    let start = std.bytes.find(text, 0, text.len(), visible)
+    let end = start + visible.len()
+    let at = start
+    let pos: u64 = 0
+    let header = ""
+    for run in runs {
+        let a = std.num.max(start, run.from)
+        let b = std.num.min(end, run.to)
+        if b <= a { continue }
+        pos += units(text[at..a])
+        std.text.push_u64(mut header, pos)
+        header.push(",")
+        pos += units(text[a..b])
+        std.text.push_u64(mut header, pos)
+        header.push(",")
+        std.text.push_u64(mut header, run.flags)
+        header.push(";")
+        at = b
+    }
+    move header
+}
+
+priv fn flag(name: str) -> u64 {
+    match name {
+        "b" => 1
+        "i" => 2
+        "u" => 4
+        "s" => 8
+        _ => 0
+    }
+}
+
+priv fn toggle(mut line: Line, bit: u64, on: bool) {
+    line.flags = if on { line.flags | bit } else { line.flags & ~bit }
+}
+
+// ASS primary color is BGR in hexadecimal, optionally without a final '&'.
+priv fn ink(mut line: Line, arg: str) {
+    if arg.is_empty() { line.flags = line.flags & 15; return }
+    if !arg.starts_with("&H") && !arg.starts_with("&h") { return }
+    let end = if arg.ends_with("&") { arg.len() - 1 } else { arg.len() }
+    if end < 3 || end > 8 { return }
+    let bgr: u64 = 0
+    for i in 2..end {
+        let b = std.text.ascii_lower(arg.byte(i)).to_u64()
+        if b >= 48 && b <= 57 { bgr = bgr * 16 + (b - 48) }
+        else if b >= 97 && b <= 102 { bgr = bgr * 16 + (b - 87) }
+        else { return }
+    }
+    let rgb = (bgr >> 16) | (bgr & 65280) | ((bgr & 255) << 16)
+    line.flags = (line.flags & 15) | 16 | (rgb << 5)
+}
+
+priv fn command(mut line: Line, cmd: str) {
+    if cmd.is_empty() || cmd.byte(0) >= 128 { return }
+    if cmd.starts_with("r") { line.flags = 0; line.drawing = false; return }
+    if cmd.starts_with("1c") { ink(mut line, cmd[2..]); return }
+    let arg = cmd[1..].trim_view()
+    if cmd.starts_with("c") { ink(mut line, arg); return }
+    if cmd.starts_with("p") {
+        let scale = std.num.parse_u64(arg) ?? 999
+        if scale < 999 { line.drawing = scale > 0 }
+        return
+    }
+    let bit = flag(cmd[..1])
+    if bit == 0 { return }
+    if arg == "1" || arg == "-1" { toggle(mut line, bit, true) }
+    else if arg == "0" || arg.is_empty() { toggle(mut line, bit, false) }
+    else if bit == 1 {
+        let weight = std.num.parse_u64(arg) ?? 0
+        if weight >= 100 && weight <= 900 { toggle(mut line, bit, weight >= 600) }
+    }
+}
+
+// Animation and karaoke change timing or appearance only. Never interpret
+// commands nested inside transforms as styling for the entire line.
+priv fn overrides(mut line: Line, block: str) {
+    let level: u64 = 0
+    let start = block.len()
+    for i in 0..block.len() {
+        let b = block.byte(i)
+        if b == '(' { level += 1 }
+        else if b == ')' && level > 0 { level -= 1 }
+        else if b == '\\' && level == 0 {
+            if start < i { command(mut line, block[start..i].trim_view()) }
+            start = i + 1
+        }
+    }
+    if start < block.len() { command(mut line, block[start..].trim_view()) }
+}
+
+priv fn html(mut line: Line, inner: str) -> bool {
+    if inner == "br" || inner == "br/" || inner == "br /" {
+        append_visible(mut line, "\n")
+        return true
+    }
+    let closed = inner.starts_with("/")
+    let label = if closed { inner[1..] } else { inner[..] }
+    let stop = std.bytes.find_byte2(label, 0, label.len(), ' ', '.')
+    let name = label[..stop].lower()
+    let bit = flag(name)
+    if bit != 0 { toggle(mut line, bit, !closed); return true }
+    name == "font" || name == "v" || name == "c" || name == "lang" ||
+        name == "ruby" || name == "rt" || (label.contains(":") && timestamp(label) >= 0)
+}
+
+priv fn escaped(mut line: Line, tail: str) -> u64 {
+    if tail.starts_with("\\N") || tail.starts_with("\\n") { append_visible(mut line, "\n"); return 2 }
+    if tail.starts_with("\\h") { append_visible(mut line, " "); return 2 }
+    if tail.starts_with("&lt;") { append_visible(mut line, "<"); return 4 }
+    if tail.starts_with("&gt;") { append_visible(mut line, ">"); return 4 }
+    if tail.starts_with("&amp;") { append_visible(mut line, "&"); return 5 }
+    if tail.starts_with("&apos;") { append_visible(mut line, "'"); return 6 }
+    if tail.starts_with("&#39;") { append_visible(mut line, "'"); return 5 }
+    if tail.starts_with("&quot;") { append_visible(mut line, "\""); return 6 }
+    if tail.starts_with("&nbsp;") { append_visible(mut line, " "); return 6 }
+    0
+}
+
+/// Normalize external or embedded subtitle dialogue. The search index and
+/// replay use the same clean text that the attributed label will display.
+pub fn cue(start: i64, end: i64, text: str, ass: bool) -> Cue {
+    if std.bytes.find_byte3(text, 0, text.len(), '<', '\\', '&') == text.len() &&
+        (!ass || !text.contains("{")) {
+        return Cue { start, end, text: text.trim() }
+    }
+    let line = Line {}
+    let copied: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '<' || (b == '{' && (ass || (i + 1 < text.len() && text.byte(i+1) == '\\'))) {
+            let terminator = if b == '<' { '>' } else { '}' }
+            let j = std.bytes.find_byte(text, i+1, std.num.min(text.len(), i+4096), terminator)
+            if j < text.len() && text.byte(j) == terminator {
+                append_visible(mut line, text[copied..i])
+                let inner = text[i+1..j]
+                if b == '{' { overrides(mut line, inner) }
+                else if !html(mut line, inner) {
+                    copied = i
+                    i += 1
+                    continue
+                }
+                i = j + 1
+                copied = i
+                continue
+            }
+        } else if b == '&' || b == '\\' {
+            append_visible(mut line, text[copied..i])
+            let n = escaped(mut line, text[i..])
+            copied = i + n
+            if n > 0 { i = copied; continue }
+        }
+        i += 1
+    }
+    append_visible(mut line, text[copied..])
+    let style = spans(line.text, line.runs)
+    Cue { start, end, text: line.text.trim(), style: move style }
+}
+
+/// Preserve the plain-text API for callers that do not display attributes.
+pub fn plain(text: str) -> str {
+    let row = cue(0, 1, text, false)
+    move row.text
+}

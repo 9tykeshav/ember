@@ -1,0 +1,77 @@
+namespace captions
+
+/// A single track, built only during Find. Appends extend the searchable
+/// text. Reset the index when replacing or reordering the underlying cues.
+pub struct SearchIndex {
+    priv body: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv ends: Vec<u64> = []
+}
+
+pub fn SearchIndex.new() -> SearchIndex { SearchIndex {} }
+
+pub fn SearchIndex.reset(mut index: SearchIndex) {
+    index = SearchIndex {}
+}
+
+// Normalize all new ASCII text and embedded line breaks in one pass. The
+// ASCII mapping leaves multi-byte UTF-8 sequences untouched.
+priv fn normalize(mut data: [u8]) {
+    let i: u64 = 0
+    let space = std.simd.u8x16.splat(' ')
+    while data.len() - i >= 16 {
+        let block = std.simd.u8x16.to_ascii_lower(std.simd.u8x16.load_slice(data, i))
+        let breaks = std.simd.u8x16.in_range(block, '\n', '\n')
+        std.simd.u8x16.store_slice(std.simd.u8x16.select(breaks, space, block), mut data, i)
+        i += 16
+    }
+    while i < data.len() {
+        data[i] = if data[i] == '\n' { ' ' } else { std.text.ascii_lower(data[i]) }
+        i += 1
+    }
+}
+
+priv fn SearchIndex.extend(mut index: SearchIndex, cues: Vec<Cue>) {
+    if cues.len() < index.ends.len() { index.reset() }
+    if index.ends.len() == cues.len() { return }
+    index.ends.reserve(cues.len() - index.ends.len())
+    let begin = index.body.len()
+    let space: u64 = 0
+    for i in index.ends.len()..cues.len() { space += cues[i].text.len() + 1 }
+    index.body.reserve(space)
+    for i in index.ends.len()..cues.len() {
+        let line = cues[i].text
+        if line.is_ascii() { index.body.push_str(line) }
+        else { index.body.push_str(line.lower()) }
+        // 0xff can never occur in a UTF-8 query, including literal newlines.
+        index.body.push_byte(255)
+        index.ends.push(index.body.len())
+    }
+    let end = index.body.len()
+    normalize(mut index.body.slice_mut(begin, end))
+}
+
+/// Scan contiguous normalized text and skip the rest of each matching line.
+pub fn SearchIndex.search(mut index: SearchIndex, cues: Vec<Cue>, query: str, limit: u64) -> Vec<u64> {
+    let needle = query.trim().lower()
+    let hits: Vec<u64> = []
+    if limit == 0 || needle.contains("\n") { return move hits }
+    if needle.is_empty() {
+        let count = std.num.min(limit, cues.len())
+        hits.reserve(count)
+        for i in 0..count { hits.push(i) }
+        return move hits
+    }
+    index.extend(cues)
+    let body = index.body.view_of()
+    let start: u64 = 0
+    let row: u64 = 0
+    while start < body.len() && hits.len() < limit {
+        let at = std.bytes.find(body, start, body.len(), needle)
+        if at == body.len() { break }
+        while index.ends[row] <= at { row += 1 }
+        hits.push(row)
+        start = index.ends[row]
+        row += 1
+    }
+    move hits
+}

@@ -1,0 +1,48 @@
+namespace ember
+
+// A positive adjustment delays sound. Seek the audio reader independently
+// so a large lead never requires holding seconds of full-size video frames.
+// Leave a quarter second for decoder overlap and trim to the exact sample.
+@budget(max_heap_allocs: 0)
+@export("ember_audio_anchor_us")
+pub fn audio_anchor_us(target_us: i64, shift_us: i64) -> i64 {
+    let target = std.num.clamp(target_us, 0, 31536000000000)
+    let shift = std.num.clamp(shift_us, -5000000, 5000000)
+    std.num.max(0, target - shift - 250000)
+}
+
+test "soundtrack lead, lag, initial overlap and bounds" {
+    assert audio_anchor_us(2000000, 300000) == 1450000
+    assert audio_anchor_us(2000000, -300000) == 2050000
+    assert audio_anchor_us(0, -5000000) == 4750000
+    assert audio_anchor_us(200000, 300000) == 0
+    assert audio_anchor_us(9223372036854775807, -9900000) == 31536004750000
+}
+
+// AudioSpecificConfig. Only forward the two standard stereo AAC-LC
+// configurations with 1024 samples per packet. The optional three-byte
+// extension explicitly says that spectral band replication is absent.
+@budget(max_heap_allocs: 0)
+@export("ember_stereo_aac")
+pub fn stereo_aac(asc: [u8], rate: i64, channels: i64, samples: i64) -> bool {
+    if channels != 2 || (samples != 0 && samples != 1024) { return false }
+    if asc.len() != 2 && asc.len() != 5 { return false }
+    if asc.len() == 5 && (asc[2] != 0x56 || asc[3] != 0xe5 || asc[4] != 0) { return false }
+    (rate == 48000 && asc[0] == 0x11 && asc[1] == 0x90)
+        || (rate == 44100 && asc[0] == 0x12 && asc[1] == 0x10)
+}
+
+test "reject unknown profiles, rates, frame sizes, channels and truncated extensions" {
+    let cd: Vec<u8> = [0x12, 0x10]
+    let film: Vec<u8> = [0x11, 0x90, 0x56, 0xe5, 0]
+    assert stereo_aac(cd, 44100, 2, 1024)
+    assert stereo_aac(film, 48000, 2, 0)
+    assert !stereo_aac(film, 44100, 2, 1024)
+    assert !stereo_aac(cd, 44100, 1, 1024)
+    assert !stereo_aac(cd, 44100, 2, 960)
+    assert !stereo_aac(film[0..3], 48000, 2, 0)
+    film[4] = 128
+    assert !stereo_aac(film, 48000, 2, 1024)
+    cd[0] = 0x2a
+    assert !stereo_aac(cd, 44100, 2, 1024)
+}

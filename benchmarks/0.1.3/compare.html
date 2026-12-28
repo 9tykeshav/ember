@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember playback on Apple M2</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:14px/1.42 var(--font-sans,-apple-system,BlinkMacSystemFont,system-ui,sans-serif);color:var(--foreground,CanvasText);font-variant-numeric:tabular-nums}
+main{--quiet:var(--muted-foreground,GrayText);--edge:var(--border,GrayText);--new:var(--chart-1,teal);--old:color-mix(in srgb,var(--foreground,CanvasText) 29%,transparent)}
+.head,.key,.legend,.decide,.item{display:flex;align-items:center}
+.head{justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:16px;letter-spacing:-.25px;line-height:1.25;margin:0;font-weight:650}
+.sub{color:var(--quiet);font-size:12px;margin-top:4px}
+.decide{gap:2px;background:var(--secondary,ButtonFace);padding:3px;border-radius:var(--radius,10px)}
+button{background:none;color:var(--quiet);font:inherit;font-size:12px;font-weight:560;border:none;padding:6px 12px;cursor:pointer;border-radius:calc(var(--radius,10px) - 2px)}
+button[aria-pressed=true]{background:var(--card,Canvas);color:var(--foreground,CanvasText);box-shadow:0px 1px 3px var(--old)}
+.legend{justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--quiet);margin:17px 0 7px}
+.key{gap:6px;font-weight:500}
+i{display:block;width:11px;height:8px;border-radius:2px;background:var(--old)}
+i+span+i{margin-left:9px;background:var(--new)}
+.item{border-top:1px solid var(--edge);height:64px;gap:15px}
+.file{flex:0 0 141px;line-height:1.3}
+.file b{font-size:13px;font-weight:600}
+.file small{font-size:12px;color:var(--quiet);display:block;margin-top:4px}
+.plot{flex:auto;min-width:0}
+.line{display:grid;grid-template-columns:1fr 69px;align-items:center;height:21px}
+.bar{height:8px;background:var(--old);border-radius:0px 3px 3px 0px}
+.line:last-child .bar{background:var(--new)}
+.line span{font-size:12px;text-align:right;color:var(--quiet)}
+.line:last-child span{font-weight:650;color:inherit}
+.diff{font-size:13px;width:54px;flex-shrink:0;text-align:right;font-weight:600}
+.foot{border-top:1px solid var(--edge);padding-top:10px;color:var(--quiet);font-size:12px;line-height:1.5;min-height:54px}
+@media(max-width:530px){.item{gap:8px}.line{grid-template-columns:1fr 55px}.file{flex-basis:103px}.file b,.diff,.line span{font-size:12px}.diff{width:40px}.file small{font-size:11px}.legend{gap:6px}.decide{width:100%}button{flex:auto}.foot{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+  <div class="head"><div><h1>Ember on Apple M2</h1><div class="sub">8 GB MacBook Air · macOS 27.2.1</div></div>
+    <div class="decide" role="group" aria-label="Measure"><button aria-pressed="true">CPU</button><button aria-pressed="false">Memory</button><button aria-pressed="false">First frame</button></div>
+  </div>
+  <div class="legend"><div class="key"><i></i><span>0.1.1</span><i></i><span>0.1.3</span></div><div id="measure"></div></div>
+  <div id="data" aria-live="polite"></div>
+  <div id="notes" class="foot"></div>
+</main>
+<script>
+const series=[{"file":"1080p MP4","desc":"H.264 \u00b7 B-frames","v":[[7.1185,3.5484999999999998],[34.215,34.3995],[230.95,225.35]]},{"file":"1080p MKV","desc":"H.264 \u00b7 B-frames","v":[[7.2059999999999995,3.8715],[34.161500000000004,33.400000000000006],[227.95,225.85]]},{"file":"720p WebM","desc":"VP9 \u00b7 Opus","v":[[7.0695,3.7705],[29.1235,28.3615],[235.39999999999998,236.0]]},{"file":"1080p MP4","desc":"H.264 \u00b7 no B-frames","v":[[6.55,3.8315],[32.003,31.909000000000002],null]},{"file":"4K MP4","desc":"HEVC \u00b7 10-bit","v":[[6.606,3.5925000000000002],[100.218,28.9515],[223.6,228.8]]},{"file":"4K MKV","desc":"HEVC \u00b7 10-bit","v":[[7.047499999999999,4.013999999999999],[99.268,28.762999999999998],null]}];
+const stats=['One core · lower is better','Physical footprint · decimal MB','Fresh process · milliseconds'];
+const notes=["Median of two 12-second visible runs per file and version. Playback at 1\u00d7 with muted audio. CPU is the main process share of one core.", "Median of two run medians, sampled five times per second. Includes the player process. GPU and system services are outside the measurement.", "Median of six launches per file and version. Time runs from process creation to the first retrievable frame, with a warm file cache. Finder and display latency are excluded."];
+const controls=Array.from(document.querySelectorAll('button'));
+const el=id=>document.getElementById(id);
+function draw(n){
+  controls.forEach((b,j)=>b.setAttribute('aria-pressed',n===j?'true':'false'));
+  let set=series.filter(s=>s.v[n]);
+  let max=Math.max(...set.flatMap(s=>s.v[n]));
+  el('measure').textContent=stats[n];
+  el('notes').textContent=notes[n];
+  el('data').replaceChildren();
+  for (const {file,desc,v} of set) {
+    let pair=v[n],change=(pair[1]/pair[0]-1)*100;
+    let item=document.createElement('div'); item.className='item';
+    let label=document.createElement('div');label.className='file';
+    let title=document.createElement('b'); title.textContent=file;
+    let small=document.createElement('small');small.textContent=desc;
+    label.append(title,small);
+    let plot=document.createElement('div');plot.className='plot';
+    pair.forEach((x,i)=>{
+      let line=document.createElement('div'); line.className='line';
+      let bar=document.createElement('div');bar.className='bar';
+      bar.style.width=(x/max*100)+'%';
+      let num=document.createElement('span');num.textContent=x.toFixed([2,1,0][n])+['%',' MB',' ms'][n];
+      num.setAttribute('aria-label',(i?'0.1.3 ':'0.1.1 ')+num.textContent);
+      line.append(bar,num);plot.append(line)
+    });
+    let delta=document.createElement('div');delta.className='diff';
+    delta.textContent=(Math.abs(change)<.5?'≈0':(change<0?'−':'+')+Math.round(Math.abs(change)))+'%';
+    item.append(label,plot,delta);el('data').append(item);
+  }
+}
+controls.forEach((b,n)=>b.addEventListener('click',()=>draw(n)));
+draw(0);
+</script>
+</body>
+</html>

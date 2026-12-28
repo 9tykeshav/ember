@@ -1,0 +1,209 @@
+namespace captions
+
+/// Milliseconds on the presentation timeline. The end is exclusive.
+pub struct Cue {
+    pub start: i64
+    pub end: i64
+    pub text: str
+    pub style: str = ""
+}
+
+// Parse directly from the borrowed field. SRT and VTT require a clock,
+// while a manual seek can also be a bare number of seconds.
+@budget(max_heap_allocs: 0)
+priv fn parse_time(text: str, clock: bool) -> i64 {
+    if text.len() > 64 { return -1 }
+    let bytes: [u8] = text.trim_view()
+    let at: u64 = 0
+    let seconds: i64 = 0
+    let fields: u64 = 0
+    loop {
+        let from = at
+        let value: i64 = 0
+        while at < bytes.len() && std.text.is_ascii_digit(bytes[at]) {
+            if at - from == 6 { return -1 }
+            value = value * 10 + bytes[at].to_i64() - 48
+            at += 1
+        }
+        if at == from || (fields > 0 && value >= 60) { return -1 }
+        seconds = seconds * 60 + value
+        fields += 1
+        if at == bytes.len() || bytes[at] != ':' { break }
+        if fields == 3 { return -1 }
+        at += 1
+    }
+    if clock && fields < 2 { return -1 }
+    let ms = seconds * 1000
+    if at == bytes.len() { return ms }
+    if bytes[at] != '.' && bytes[at] != ',' { return -1 }
+    at += 1
+    if at == bytes.len() || bytes.len() - at > 3 { return -1 }
+    let scale: i64 = 100
+    while at < bytes.len() {
+        if !std.text.is_ascii_digit(bytes[at]) { return -1 }
+        ms += (bytes[at].to_i64() - 48) * scale
+        scale /= 10
+        at += 1
+    }
+    ms
+}
+
+/// SRT commas, WebVTT dots, ASS centiseconds and short seek times.
+pub fn timestamp(text: str) -> i64 {
+    parse_time(text, false)
+}
+
+priv fn insert(mut list: Vec<Cue>, start: i64, end: i64, text: str, ass: bool) {
+    if start < 0 || end <= start || text.is_empty() { return }
+    let row = cue(start, end, text, ass)
+    if !row.text.is_empty() { list.push(move row) }
+}
+
+priv fn flush(mut cues: Vec<Cue>, start: i64, end: i64, first: str, body: str) {
+    if body.is_empty() { insert(mut cues, start, end, first, false) }
+    else { insert(mut cues, start, end, body, false) }
+}
+
+// Only the second and third fields are times. Everything following the
+// ninth comma is dialogue, including any remaining commas.
+priv fn dialogue(mut cues: Vec<Cue>, row: str) {
+    let bytes: [u8] = row
+    let from: u64 = 0
+    let start: i64 = -1
+    let end: i64 = -1
+    for i in 0..9 {
+        let comma = std.bytes.find_byte(bytes, from, bytes.len(), ',')
+        if comma == bytes.len() { return }
+        if i == 1 { start = timestamp(row[from..comma]) }
+        if i == 2 { end = timestamp(row[from..comma]) }
+        from = comma + 1
+    }
+    insert(mut cues, start, end, row[from..], true)
+}
+
+/// Parses SRT, WebVTT or standard ASS dialogue, skipping invalid blocks.
+pub fn parse(text: str) -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    let bytes: [u8] = text
+    let at: u64 = if text.starts_with(std.text.from_scalar(65279)) { 3 } else { 0 }
+    let start: i64 = -1
+    let end: i64 = -1
+    let first: view str = text[..0]
+    let body = ""
+    let note = false
+    while at < bytes.len() {
+        // Borrow each line in place, consuming CRLF as a single separator.
+        let from = at
+        let to = std.bytes.find_byte2(bytes, from, bytes.len(), '\r', '\n')
+        at = to
+        if at < bytes.len() {
+            at += 1
+            if bytes[to] == '\r' && at < bytes.len() && bytes[at] == '\n' { at += 1 }
+        }
+        while from < to && std.text.is_ascii_space(bytes[from]) { from += 1 }
+        while from < to && std.text.is_ascii_space(bytes[to-1]) { to -= 1 }
+        let row = text[from..to]
+        if note {
+            if row.is_empty() { note = false }
+            continue
+        }
+        if start < 0 && (row == "NOTE" || row.starts_with("NOTE ") || row.starts_with("NOTE\t")) {
+            note = true
+            continue
+        }
+        let arrow = std.bytes.find(row, 0, row.len(), "-->")
+        if row.is_empty() || arrow < row.len() {
+            flush(mut cues, start, end, first, body)
+            first = text[..0]
+            body = ""
+            start = -1
+            if !row.is_empty() && row.len() <= 4096 {
+                // Read the first word only, skipping WebVTT positioning settings.
+                let right = arrow + 3
+                while right < row.len() && std.text.is_ascii_space(row.byte(right)) { right += 1 }
+                let stop = right
+                while stop < row.len() && !std.text.is_ascii_space(row.byte(stop)) { stop += 1 }
+                end = parse_time(row[right..stop], true)
+                if end >= 0 { start = parse_time(row[..arrow], true) }
+            }
+        } else if start >= 0 {
+            // The common single-line case borrows its text until insertion.
+            if !first.is_empty() && body.is_empty() { body.push(first) }
+            if body.len() + row.len() > 65536 {
+                start = -1
+                first = text[..0]
+                body = ""
+                continue
+            }
+            if body.is_empty() { first = text[from..to] }
+            else {
+                body.push("\n")
+                body.push(row)
+            }
+        } else if row.starts_with("Dialogue:") && row.len() <= 65536 {
+            dialogue(mut cues, row)
+        }
+    }
+    flush(mut cues, start, end, first, body)
+    // Chronological input needs no sort.
+    for i in 1..cues.len() {
+        if cues[i].start < cues[i-1].start {
+            cues.sort_by { a, b => a.start.cmp(b.start) }
+            break
+        }
+    }
+    move cues
+}
+
+/// First cue that starts strictly after this instant, or the cue count.
+pub fn upper_bound(cues: Vec<Cue>, ms: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = cues.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if cues[mid].start <= ms { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Latest cue at this instant. Look back across nearby overlaps, bounded
+/// to keep pathological files from slowing the per-frame playback path.
+pub fn active(cues: Vec<Cue>, ms: i64) -> i64 {
+    let upper = upper_bound(cues, ms)
+    let i = upper
+    while i > 0 && upper - i < 32 {
+        i -= 1
+        if cues[i].end > ms { return i.to_i64() }
+    }
+    -1
+}
+
+/// Last completed line, even in the gap before the next one.
+pub fn replay(cues: Vec<Cue>, ms: i64) -> i64 {
+    let i = upper_bound(cues, ms)
+    while i > 0 {
+        i -= 1
+        if cues[i].end <= ms { return i.to_i64() }
+    }
+    -1
+}
+
+/// Results preserve timeline order and a blank query lists the transcript.
+pub fn search(cues: Vec<Cue>, query: str, limit: u64) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    let needle = query.trim().lower()
+    for i in 0..cues.len() {
+        if hits.len() >= limit { break }
+        if needle.is_empty() || matches(cues[i].text, needle) {
+            hits.push(i)
+        }
+    }
+    move hits
+}
+
+priv fn matches(text: str, needle: str) -> bool {
+    if text.is_ascii() && !text.contains("\n") {
+        return (try text.find_fold_from(needle, 0)).is_ok()
+    }
+    text.lower().replace("\n", " ").contains(needle)
+}

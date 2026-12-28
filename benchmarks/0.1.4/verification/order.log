@@ -1,0 +1,69 @@
+ok: built ember -> build/core/libember.a
+PASS build/bench-clips/Everyday.mp4 metadata and all 3076 packets matched full analysis
+PASS build/bench-clips/Everyday.mkv metadata and all 3076 packets matched full analysis
+PASS build/probe/early-audio.mkv metadata and all 524 packets matched full analysis
+PASS build/probe/late-audio.mkv metadata and all 515 packets matched full analysis
+PASS build/probe/video.mkv metadata and all 195 packets matched full analysis
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 6.0 ms
+PASS build/bench-clips/Everyday.mp4 115/115 reference frame matches, paused seek median 32.4 ms, p95 54.9 ms, max 81.0 ms
+PASS build/bench-clips/Everyday.mp4 exact-end seek, final picture at 39.967 of 40.000
+PASS build/bench-clips/Everyday.mp4 12 timeline previews, 3 distinct images in 17.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 20.4 ms
+PASS build/bench-clips/Everyday.mkv 115/115 reference frame matches, paused seek median 30.6 ms, p95 38.7 ms, max 53.5 ms
+PASS build/bench-clips/Everyday.mkv exact-end seek, final picture at 39.988 of 40.021
+PASS build/bench-clips/Everyday.mkv 12 timeline previews, 3 distinct images in 30.1 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 7.6 ms
+PASS build/bench-clips/Bench-VP9.webm 115/115 reference frame matches, paused seek median 34.0 ms, p95 92.5 ms, max 135.0 ms
+PASS build/bench-clips/Bench-VP9.webm exact-end seek, final picture at 35.967 of 36.008
+PASS build/bench-clips/Bench-VP9.webm 12 timeline previews, 3 distinct images in 23.6 ms
+stream|codec_name=hevc|profile=Main 10|width=1280|height=720|has_b_frames=2|pix_fmt=yuv420p10le
+stream|codec_name=hevc|profile=Main 10|width=1920|height=1080|has_b_frames=2|pix_fmt=yuv420p10le
+stream|codec_name=hevc|profile=Main|width=1920|height=1080|has_b_frames=2|pix_fmt=yuv420p
+stream|codec_name=hevc|profile=Main 10|width=3840|height=2160|has_b_frames=2|pix_fmt=yuv420p10le
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 6.8 ms
+PASS build/bench-clips/Open10.mp4 115/115 reference frame matches, paused seek median 17.4 ms, p95 33.8 ms, max 46.6 ms
+PASS build/bench-clips/Open10.mp4 exact-end seek, final picture at 8.967 of 9.000
+PASS build/bench-clips/Open10.mp4 12 timeline previews, 3 distinct images in 21.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 7.2 ms
+PASS build/bench-clips/Open10.mkv 115/115 reference frame matches, paused seek median 17.4 ms, p95 32.4 ms, max 38.0 ms
+PASS build/bench-clips/Open10.mkv exact-end seek, final picture at 8.988 of 9.021
+PASS build/bench-clips/Open10.mkv 12 timeline previews, 3 distinct images in 37.5 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 10.5 ms
+PASS build/bench-clips/Closed10.mp4 115/115 reference frame matches, paused seek median 29.9 ms, p95 36.4 ms, max 43.0 ms
+PASS build/bench-clips/Closed10.mp4 exact-end seek, final picture at 24.967 of 25.000
+PASS build/bench-clips/Closed10.mp4 12 timeline previews, 3 distinct images in 22.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 6.5 ms
+PASS build/bench-clips/Closed10.mkv 115/115 reference frame matches, paused seek median 29.8 ms, p95 38.0 ms, max 39.5 ms
+PASS build/bench-clips/Closed10.mkv exact-end seek, final picture at 24.988 of 25.021
+PASS build/bench-clips/Closed10.mkv 12 timeline previews, 3 distinct images in 45.3 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 9.0 ms
+PASS build/bench-clips/Main8.mp4 115/115 reference frame matches, paused seek median 30.5 ms, p95 38.4 ms, max 45.1 ms
+PASS build/bench-clips/Main8.mp4 exact-end seek, final picture at 8.967 of 9.000
+PASS build/bench-clips/Main8.mp4 12 timeline previews, 3 distinct images in 35.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 8.3 ms
+PASS build/bench-clips/Main8.mkv 115/115 reference frame matches, paused seek median 28.6 ms, p95 39.6 ms, max 53.2 ms
+PASS build/bench-clips/Main8.mkv exact-end seek, final picture at 8.988 of 9.021
+PASS build/bench-clips/Main8.mkv 12 timeline previews, 3 distinct images in 22.9 ms
+PASS ordered playback, 165 distinct pictures, 0 reversed, final index 165, maximum clock offset 15.3 ms
+PASS build/bench-clips/Cinema10.mp4 115/115 reference frame matches, paused seek median 64.9 ms, p95 106.7 ms, max 128.2 ms
+PASS build/bench-clips/Cinema10.mp4 exact-end seek, final picture at 22.967 of 23.000
+PASS build/bench-clips/Cinema10.mp4 12 timeline previews, 3 distinct images in 31.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 5.5 ms
+PASS build/bench-clips/Cinema10.mkv 115/115 reference frame matches, paused seek median 67.6 ms, p95 117.3 ms, max 124.6 ms
+PASS build/bench-clips/Cinema10.mkv exact-end seek, final picture at 22.988 of 23.021
+PASS build/bench-clips/Cinema10.mkv 12 timeline previews, 3 distinct images in 37.7 ms
+stream|codec_name=av1|width=1280|height=720|pix_fmt=yuv420p10le
+stream|codec_name=av1|width=1280|height=720|pix_fmt=yuv420p
+stream|codec_name=vp8|width=1280|height=720|pix_fmt=yuv420p
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 5.2 ms
+PASS build/bench-clips/AV1-10.mkv 115/115 reference frame matches, paused seek median 55.8 ms, p95 104.4 ms, max 136.3 ms
+PASS build/bench-clips/AV1-10.mkv exact-end seek, final picture at 23.958 of 24.008
+PASS build/bench-clips/AV1-10.mkv 12 timeline previews, 3 distinct images in 30.4 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 3.3 ms
+PASS build/bench-clips/AV1-8.webm 115/115 reference frame matches, paused seek median 51.7 ms, p95 98.5 ms, max 184.7 ms
+PASS build/bench-clips/AV1-8.webm exact-end seek, final picture at 23.958 of 24.008
+PASS build/bench-clips/AV1-8.webm 12 timeline previews, 3 distinct images in 17.8 ms
+PASS ordered playback, 166 distinct pictures, 0 reversed, final index 165, maximum clock offset 14.5 ms
+PASS build/bench-clips/VP8.webm 115/115 reference frame matches, paused seek median 36.9 ms, p95 69.8 ms, max 146.5 ms
+PASS build/bench-clips/VP8.webm exact-end seek, final picture at 23.958 of 24.008
+PASS build/bench-clips/VP8.webm 12 timeline previews, 3 distinct images in 22.1 ms

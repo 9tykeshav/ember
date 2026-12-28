@@ -1,0 +1,138 @@
+namespace captions
+
+// A two-hour transcript, one line every two seconds.
+priv fn reference_transcript() -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    for i in 0..3600 {
+        let start = i.to_i64() * 2000
+        cues.push(Cue { start: start, end: start + 1700, text: "The flight takes off at seven. Gate $i is closing." })
+    }
+    move cues
+}
+
+pub fn bench_search_transcript(mut b: std.perf.Bencher) -> u64 {
+    let cues = reference_transcript()
+    let n: u64 = 0
+    while b.step() {
+        n += search(cues, "gate 3599", 250).len()
+    }
+    n
+}
+
+pub fn bench_search_transcript_cached(mut b: std.perf.Bencher) -> u64 {
+    let cues = reference_transcript()
+    let index = SearchIndex.new()
+    let n: u64 = index.search(cues, "gate 359", 250).len()
+    while b.step() {
+        n += index.search(cues, "gate 3599", 250).len()
+    }
+    n
+}
+
+pub fn bench_search_first(mut b: std.perf.Bencher) -> u64 {
+    let cues = reference_transcript()
+    let n: u64 = 0
+    while b.step() {
+        let index = SearchIndex.new()
+        n += index.search(cues, "gate 3599", 250).len()
+    }
+    n
+}
+
+// Search a two-hour multilingual transcript at each successive keystroke,
+// including first-query preparation, common prefixes and two-word matches.
+priv fn mixed_transcript() -> Vec<Cue> {
+    let cues: Vec<Cue> = []
+    for i in 0..3600 {
+        let start = i.to_i64() * 2000
+        let text = match i % 4 {
+            0 => "You saw my suitcase? It's over at gate $i."
+            1 => "Nächster Halt\nMünchen Hauptbahnhof $i"
+            2 => "यहाँ एक लाल सूटकेस है।"
+            _ => "Can you find\nmy suitcase at gate $i?"
+        }
+        cues.push(Cue { start, end: start + 1700, text: move text })
+    }
+    move cues
+}
+
+priv fn typed_search(mut b: std.perf.Bencher, cached: bool) -> u64 {
+    let cues = mixed_transcript()
+    let queries: Vec<str> = ["m", "mü", "mün", "münc", "münch", "münche", "münchen", "münchen h"]
+    let n: u64 = 0
+    while b.step() {
+        let index = SearchIndex.new()
+        for q in queries {
+            if cached { n += index.search(cues, q, 5000).len() }
+            else { n += search(cues, q, 5000).len() }
+        }
+    }
+    n
+}
+
+pub fn bench_search_typing(mut b: std.perf.Bencher) -> u64 {
+    typed_search(mut b, false)
+}
+
+pub fn bench_search_typing_cached(mut b: std.perf.Bencher) -> u64 {
+    typed_search(mut b, true)
+}
+
+pub fn bench_active_cue(mut b: std.perf.Bencher) -> u64 {
+    let cues = reference_transcript()
+    let n: u64 = 0
+    while b.step() {
+        let offset = (n % 7200000).to_i64()
+        n += (active(cues, offset) + 2).to_u64()
+    }
+    n
+}
+
+// Two hours, 3,600 chronological cues. Generate input outside the timed loop.
+priv fn two_digits(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn parse_transcript(mut b: std.perf.Bencher, format: str) -> u64 {
+    let source = ""
+    if format == "vtt" { source.push("WEBVTT\n\n") }
+    for i in 0..3600 {
+        let h = i / 1800
+        let m = two_digits(i / 30 % 60)
+        let s = two_digits(i % 30 * 2)
+        let t = two_digits(i % 30 * 2 + 1)
+        let line = "The flight takes off at seven. Gate $i is closing."
+        if format == "vtt" {
+            source.push("0$h:$m:$s.000 --> 0$h:$m:$t.700 align:start position:20%\n$line\n\n")
+        } else if format == "styled" {
+            source.push("Dialogue: 0,$h:$m:$s.00,$h:$m:$t.70,Default,,0,0,0,,{\\an8\\i1}$line{\\i0}\n")
+        } else if format == "ass" {
+            source.push("Dialogue: 0,$h:$m:$s.00,$h:$m:$t.70,Default,,0,0,0,,$line\n")
+        } else {
+            source.push("$i\r\n0$h:$m:$s,000 --> 0$h:$m:$t,700\r\n$line\r\n\r\n")
+        }
+    }
+    let n: u64 = 0
+    while b.step() {
+        let cues = parse(source)
+        assert cues.len() == 3600
+        n += cues.len()
+    }
+    n
+}
+
+pub fn bench_parse_srt(mut b: std.perf.Bencher) -> u64 {
+    parse_transcript(mut b, "srt")
+}
+
+pub fn bench_parse_vtt(mut b: std.perf.Bencher) -> u64 {
+    parse_transcript(mut b, "vtt")
+}
+
+pub fn bench_parse_ass(mut b: std.perf.Bencher) -> u64 {
+    parse_transcript(mut b, "ass")
+}
+
+pub fn bench_parse_styled_ass(mut b: std.perf.Bencher) -> u64 {
+    parse_transcript(mut b, "styled")
+}
