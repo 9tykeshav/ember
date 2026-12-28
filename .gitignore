@@ -1,6 +1,29 @@
-.DS_Store
+# Downloaded toolchain, build output and packages
 .tools/
 build/
 dist/
 ffbuild/
+.blood/
+*.dSYM/
+*.trace
+*.profraw
+
+# Python
 __pycache__/
+*.pyc
+
+# macOS and editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
+xcuserdata/
+
+# Signing keys and local secrets
+.env
+.env.*
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.provisionprofile

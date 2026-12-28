@@ -241,6 +241,10 @@ python3 tests/launch.py --baseline build/previous/EmberTests.app --runs 10 \
 
 These results cover specific files. Codec profiles, corrupt media, variable frame rates and unusual timestamps can behave differently. Frame stepping uses the estimated frame rate. Subtitles keep bold, italic, underline, strikethrough and color. Other styling is dropped. Image-only subtitles, full ASS rendering, arbitrary streaming URLs, Chromecast and DLNA are outside this build. System PiP does not include the AppKit subtitle overlay. AV1 playback on this M2 uses software. High-resolution software decoding can require substantially more CPU. Hardware AV1 playback on later Macs still needs a device test. Audio output fidelity, long-term sync, HDR tone mapping, accessibility coverage, battery life and memory over extended playback still need real-world validation. The Blood toolchain is pre-alpha and the app runs outside the Mac App Sandbox.
 
+## License
+
+Ember is open source under the [MIT License](LICENSE). The app also includes FFmpeg (LGPL 2.1 or later), dav1d (BSD 2-Clause) and Blood runtime code (MIT). Their terms are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
 ## More
 
 [Changelog](CHANGELOG.md) · [What people ask for in a video player](Player-demand.md) · [Early research](Mac-video-player-research.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

@@ -21,6 +21,7 @@ mkdir -p "$out"/{MacOS,Resources,Frameworks}
 cp native/Info.plist "$out/"
 cp build/art/{Dusk.jpg,Mark.png,Ember.icns} "$out/Resources/"
 rm -f "$out/Resources/Orbit.mkv"
+cp LICENSE "$out/Resources/Ember-LICENSE.txt"
 cp THIRD-PARTY-NOTICES.txt .tools/av/share/FFmpeg-LGPL-2.1.txt .tools/av/share/dav1d-LICENSE.txt .tools/blood/UNICODE-LICENSE.txt "$out/Resources/"
 cp .tools/blood/LICENSE "$out/Resources/Blood-LICENSE.txt"
 # Remove the five former framework copies when updating an existing bundle.
@@ -56,7 +57,7 @@ elif [[ "${1:-}" == package ]]; then
     ditto -x -k dist/Ember-macOS-arm64.zip "$stage"
     codesign --verify --deep --strict "$stage/Ember.app"
     mkdir -p "$stage/Ember/.tools/av-src"
-    cp -R README.md CHANGELOG.md Mac-video-player-research.md Player-demand.md THIRD-PARTY-NOTICES.txt .gitignore workspace.blood scripts tests modules native benchmarks "$stage/Ember/"
+    cp -R README.md LICENSE CHANGELOG.md Mac-video-player-research.md Player-demand.md THIRD-PARTY-NOTICES.txt .gitignore workspace.blood scripts tests modules native benchmarks "$stage/Ember/"
     find "$stage/Ember" -type d -name __pycache__ -prune -exec rm -rf {} +
     cp .tools/av-src/{ffmpeg-8.1.4,dav1d-1.6.0}.tar.xz "$stage/Ember/.tools/av-src/"
     ditto -c -k --keepParent --norsrc "$stage/Ember" dist/Ember-source.zip
