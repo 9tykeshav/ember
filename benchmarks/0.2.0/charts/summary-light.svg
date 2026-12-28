@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 148" width="760" height="148" role="img" aria-label="CPU energy and memory for 1080p H.264 playback, lower is better" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="0" y="17" fill="#1f2328" font-size="15" font-weight="600">CPU energy</text>
+<path d="M84 30v112" stroke="#d1d9e0"/>
+<text x="0" y="49" fill="#1f2328" font-size="14" font-weight="600">Ember</text>
+<path fill="#d9480f" d="M84 36h36.90q4 0 4 4v8q0 4 -4 4h-36.90z"/>
+<text x="132.896" y="49" fill="#1f2328" font-size="14" font-weight="600">7.2 mW</text>
+<text x="0" y="77" fill="#59636e" font-size="14" font-weight="400">QuickTime</text>
+<path fill="#8b929b" d="M84 64h190.00q4 0 4 4v8q0 4 -4 4h-190.00z"/>
+<text x="286" y="77" fill="#59636e" font-size="14" font-weight="400">34.1 mW</text>
+<text x="0" y="105" fill="#59636e" font-size="14" font-weight="400">IINA</text>
+<path fill="#8b929b" d="M84 92h158.59q4 0 4 4v8q0 4 -4 4h-158.59z"/>
+<text x="254.587" y="105" fill="#59636e" font-size="14" font-weight="400">28.5 mW</text>
+<text x="0" y="133" fill="#59636e" font-size="14" font-weight="400">VLC</text>
+<path fill="#8b929b" d="M84 120h176.56q4 0 4 4v8q0 4 -4 4h-176.56z"/>
+<text x="272.558" y="133" fill="#59636e" font-size="14" font-weight="400">31.7 mW</text>
+<text x="400" y="17" fill="#1f2328" font-size="15" font-weight="600">Player memory</text>
+<path d="M484 30v112" stroke="#d1d9e0"/>
+<text x="400" y="49" fill="#1f2328" font-size="14" font-weight="600">Ember</text>
+<path fill="#d9480f" d="M484 36h11.81q4 0 4 4v8q0 4 -4 4h-11.81z"/>
+<text x="507.809" y="49" fill="#1f2328" font-size="14" font-weight="600">35 MB</text>
+<text x="400" y="77" fill="#59636e" font-size="14" font-weight="400">QuickTime</text>
+<path fill="#8b929b" d="M484 64h30.09q4 0 4 4v8q0 4 -4 4h-30.09z"/>
+<text x="526.089" y="77" fill="#59636e" font-size="14" font-weight="400">76 MB</text>
+<text x="400" y="105" fill="#59636e" font-size="14" font-weight="400">IINA</text>
+<path fill="#8b929b" d="M484 92h190.00q4 0 4 4v8q0 4 -4 4h-190.00z"/>
+<text x="686" y="105" fill="#59636e" font-size="14" font-weight="400">432 MB</text>
+<text x="400" y="133" fill="#59636e" font-size="14" font-weight="400">VLC</text>
+<path fill="#8b929b" d="M484 120h39.72q4 0 4 4v8q0 4 -4 4h-39.72z"/>
+<text x="535.722" y="133" fill="#59636e" font-size="14" font-weight="400">97 MB</text>
+</svg>

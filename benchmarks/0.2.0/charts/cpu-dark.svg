@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 316" width="760" height="316" role="img" aria-label="Player CPU time by player and file, lower is better" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<text x="0" y="17" fill="#f0f6fc" font-size="15" font-weight="600">1080p H.264, MP4</text>
+<path d="M84 30v112" stroke="#3d444d"/>
+<text x="0" y="49" fill="#f0f6fc" font-size="14" font-weight="600">Ember</text>
+<path fill="#ff7a30" d="M84 36h10.07q4 0 4 4v8q0 4 -4 4h-10.07z"/>
+<text x="106.068" y="49" fill="#f0f6fc" font-size="14" font-weight="600">2.3%</text>
+<text x="0" y="77" fill="#9198a1" font-size="14" font-weight="400">QuickTime</text>
+<path fill="#6e7681" d="M84 64h2.87q2.86942 0 2.86942 2.86942v10.2612q0 2.86942 -2.86942 2.86942h-2.87z"/>
+<text x="97.7388" y="77" fill="#9198a1" font-size="14" font-weight="400">1.0%</text>
+<text x="0" y="105" fill="#9198a1" font-size="14" font-weight="400">IINA</text>
+<path fill="#6e7681" d="M84 92h74.21q4 0 4 4v8q0 4 -4 4h-74.21z"/>
+<text x="170.208" y="105" fill="#9198a1" font-size="14" font-weight="400">13.0%</text>
+<text x="0" y="133" fill="#9198a1" font-size="14" font-weight="400">VLC</text>
+<path fill="#6e7681" d="M84 120h51.95q4 0 4 4v8q0 4 -4 4h-51.95z"/>
+<text x="147.946" y="133" fill="#9198a1" font-size="14" font-weight="400">9.3%</text>
+<text x="400" y="17" fill="#f0f6fc" font-size="15" font-weight="600">4K HEVC, MP4</text>
+<path d="M484 30v112" stroke="#3d444d"/>
+<text x="400" y="49" fill="#f0f6fc" font-size="14" font-weight="600">Ember</text>
+<path fill="#ff7a30" d="M484 36h10.80q4 0 4 4v8q0 4 -4 4h-10.80z"/>
+<text x="506.801" y="49" fill="#f0f6fc" font-size="14" font-weight="600">2.5%</text>
+<text x="400" y="77" fill="#9198a1" font-size="14" font-weight="400">QuickTime</text>
+<path fill="#6e7681" d="M484 64h5.08q4 0 4 4v8q0 4 -4 4h-5.08z"/>
+<text x="501.08" y="77" fill="#9198a1" font-size="14" font-weight="400">1.5%</text>
+<text x="400" y="105" fill="#9198a1" font-size="14" font-weight="400">IINA</text>
+<path fill="#6e7681" d="M484 92h122.64q4 0 4 4v8q0 4 -4 4h-122.64z"/>
+<text x="618.639" y="105" fill="#9198a1" font-size="14" font-weight="400">21.1%</text>
+<text x="400" y="133" fill="#9198a1" font-size="14" font-weight="400">VLC</text>
+<path fill="#6e7681" d="M484 120h67.17q4 0 4 4v8q0 4 -4 4h-67.17z"/>
+<text x="563.168" y="133" fill="#9198a1" font-size="14" font-weight="400">11.8%</text>
+<text x="0" y="185" fill="#f0f6fc" font-size="15" font-weight="600">4K HEVC, MKV</text>
+<path d="M84 198v112" stroke="#3d444d"/>
+<text x="0" y="217" fill="#f0f6fc" font-size="14" font-weight="600">Ember</text>
+<path fill="#ff7a30" d="M84 204h11.41q4 0 4 4v8q0 4 -4 4h-11.41z"/>
+<text x="107.408" y="217" fill="#f0f6fc" font-size="14" font-weight="600">2.6%</text>
+<text x="0" y="245" fill="#9198a1" font-size="14" font-weight="400">QuickTime</text>
+<text x="92" y="245" fill="#9198a1" font-size="13" font-weight="400">Does not open this file</text>
+<text x="0" y="273" fill="#9198a1" font-size="14" font-weight="400">IINA</text>
+<path fill="#6e7681" d="M84 260h128.95q4 0 4 4v8q0 4 -4 4h-128.95z"/>
+<text x="224.946" y="273" fill="#9198a1" font-size="14" font-weight="400">22.1%</text>
+<text x="0" y="301" fill="#9198a1" font-size="14" font-weight="400">VLC</text>
+<path fill="#6e7681" d="M84 288h83.38q4 0 4 4v8q0 4 -4 4h-83.38z"/>
+<text x="179.378" y="301" fill="#9198a1" font-size="14" font-weight="400">14.5%</text>
+<text x="400" y="185" fill="#f0f6fc" font-size="15" font-weight="600">VP9, WebM</text>
+<path d="M484 198v112" stroke="#3d444d"/>
+<text x="400" y="217" fill="#f0f6fc" font-size="14" font-weight="600">Ember</text>
+<path fill="#ff7a30" d="M484 204h10.56q4 0 4 4v8q0 4 -4 4h-10.56z"/>
+<text x="506.563" y="217" fill="#f0f6fc" font-size="14" font-weight="600">2.4%</text>
+<text x="400" y="245" fill="#9198a1" font-size="14" font-weight="400">QuickTime</text>
+<text x="492" y="245" fill="#9198a1" font-size="13" font-weight="400">Does not open this file</text>
+<text x="400" y="273" fill="#9198a1" font-size="14" font-weight="400">IINA</text>
+<path fill="#6e7681" d="M484 260h91.86q4 0 4 4v8q0 4 -4 4h-91.86z"/>
+<text x="587.863" y="273" fill="#9198a1" font-size="14" font-weight="400">16.0%</text>
+<text x="400" y="301" fill="#9198a1" font-size="14" font-weight="400">VLC</text>
+<path fill="#6e7681" d="M484 288h190.00q4 0 4 4v8q0 4 -4 4h-190.00z"/>
+<text x="686" y="301" fill="#9198a1" font-size="14" font-weight="400">32.3%</text>
+</svg>

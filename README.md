@@ -2,6 +2,15 @@
 
 **Ember plays video on about 75% less CPU energy than QuickTime, and 75–92% less than IINA and VLC.** It is a 6 MB local video player for Apple silicon Macs, written in [Blood](https://github.com/anomalyco/blood) and Objective-C, with the codecs built in.
 
+Playing a 1080p H.264 video. Shorter bars are better.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/0.2.0/charts/summary-dark.svg">
+  <img src="benchmarks/0.2.0/charts/summary-light.svg" alt="Bar charts for 1080p playback. CPU energy: Ember 7.2 mW, QuickTime 34.1, IINA 28.5, VLC 31.7. Player memory: Ember 35 MB, QuickTime 76, IINA 432, VLC 97." width="760">
+</picture>
+
+Across all the test files:
+
 | Compared with | CPU energy | Player memory | App size |
 | --- | ---: | ---: | ---: |
 | QuickTime | **74–79% less** | **54–60% less** | 7% larger |
@@ -12,11 +21,19 @@ Measured with Ember 0.2.0 on an M2 MacBook Air. Ranges cover the test files each
 
 ## Benchmarks
 
-Lower is better in every table. Values are medians, and percentages show how much less Ember used.
+Shorter bars are better. Values are medians. Open the numbers under each chart to see how much less Ember used.
 
 ### CPU energy
 
 Player plus the macOS video decoder service, in milliwatts.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/0.2.0/charts/energy-dark.svg">
+  <img src="benchmarks/0.2.0/charts/energy-light.svg" alt="Bar charts of CPU energy for four test files. Ember is lowest on every file." width="760">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
 
 | Test file | Ember | QuickTime | IINA | VLC |
 | --- | ---: | ---: | ---: | ---: |
@@ -25,9 +42,19 @@ Player plus the macOS video decoder service, in milliwatts.
 | 4K HEVC, MKV | **6.0** | Does not open | 49.0 (88% less) | 48.5 (88% less) |
 | VP9, WebM | **5.2** | Does not open | 22.9 (77% less) | 68.8 (92% less) |
 
+</details>
+
 ### Player memory
 
 Megabytes, excluding the separate macOS decoder service.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/0.2.0/charts/memory-dark.svg">
+  <img src="benchmarks/0.2.0/charts/memory-light.svg" alt="Bar charts of player memory for four test files. Ember is lowest on every file." width="760">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
 
 | Test file | Ember | QuickTime | IINA | VLC |
 | --- | ---: | ---: | ---: | ---: |
@@ -36,9 +63,19 @@ Megabytes, excluding the separate macOS decoder service.
 | 4K HEVC, MKV | **30.4** | Does not open | 735.6 (96% less) | 98.2 (69% less) |
 | VP9, WebM | **30.6** | Does not open | 235.8 (87% less) | 123.1 (75% less) |
 
+</details>
+
 ### Player CPU time
 
 Percent of one core.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/0.2.0/charts/cpu-dark.svg">
+  <img src="benchmarks/0.2.0/charts/cpu-light.svg" alt="Bar charts of player CPU time for four test files. QuickTime is lowest on the two MP4 files and Ember is lowest on MKV and WebM." width="760">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
 
 | Test file | Ember | QuickTime | IINA | VLC |
 | --- | ---: | ---: | ---: | ---: |
@@ -47,13 +84,25 @@ Percent of one core.
 | 4K HEVC, MKV | **2.56** | Does not open | 22.12 (88% less) | 14.54 (82% less) |
 | VP9, WebM | **2.42** | Does not open | 15.95 (85% less) | 32.28 (93% less) |
 
+</details>
+
 QuickTime wins on CPU time and still uses more energy. macOS ran 89–96% of its work on the fast, power-hungry performance cores. Nearly all of Ember's work ran on efficiency cores.
 
 ### App size
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="benchmarks/0.2.0/charts/size-dark.svg">
+  <img src="benchmarks/0.2.0/charts/size-light.svg" alt="Bar chart of installed app size. QuickTime 5.6 MB, Ember 6.0, VLC 150.9, IINA 203.3." width="760">
+</picture>
+
+<details>
+<summary>Exact numbers</summary>
+
 | Ember | QuickTime | VLC | IINA |
 | ---: | ---: | ---: | ---: |
 | 5.98 MB | **5.59 MB** | 150.87 MB | 203.27 MB |
+
+</details>
 
 QuickTime relies on codecs that ship with macOS. The IINA copy is a universal build that also contains Intel code.
 
@@ -66,7 +115,7 @@ We ran each player on an 8 GB M2 MacBook Air with macOS 27.2.1, on battery, on 2
 - We measured IINA and VLC about 25 minutes before the final Ember and QuickTime runs.
 - The report also covers FFWD. We left it out here because we could not confirm that it was playing during the test.
 
-To repeat the test on your Mac, start with the [benchmark runner](tests/bench/players.py).
+To repeat the test on your Mac, start with the [benchmark runner](tests/bench/players.py). [This script](tests/bench/charts.py) draws the charts from the raw results.
 
 ## Why it uses so little
 
