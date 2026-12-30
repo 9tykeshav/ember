@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./scripts/build.sh test
+EMBER_TEST=1 EMBER_REVIEW=1 build/EmberTests.app/Contents/MacOS/Ember
+./tests/verify-clip.sh
+./tests/verify-stills.sh
+./tests/verify-crop.sh
 export PATH="$PWD/.tools/blood:$PATH"
 blood check
 blood lint
@@ -26,6 +30,8 @@ if [[ "${1:-}" == --full ]]; then
     build/media-test build/fixtures/Dolby.mkv build/fixtures/Voices.webm
     [[ -f build/fixtures/Long.mp4 && -f build/fixtures/Long.mkv ]] || ./tests/make-long.sh
     EMBER_TEST=1 EMBER_LONG=1 build/EmberTests.app/Contents/MacOS/Ember
+    blood bench -k queue --samples 15 --warmup-ms 50 --min-ms 100
+    blood bench -k dialogue_transcript --samples 15 --warmup-ms 50 --min-ms 100
     blood bench -k search --samples 15 --warmup-ms 50 --min-ms 100
     python3 tests/launch.py build/fixtures/{FullHD.mp4,paired.mkv,paired.mp4}
 fi

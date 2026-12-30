@@ -1,0 +1,123 @@
+namespace ember
+
+// Menu titles are UTF-8. Command words can be in either order. Rank a
+// whole word above an infix above an abbreviation like "csht".
+@inline
+@budget(max_heap_allocs: 0)
+priv fn fold_key(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn word_rank(label: [u8], word: [u8]) -> i64 {
+    let j: u64 = 0
+    let best: i64 = -1
+    let streak: i64 = 0
+    let first = fold_key(word[0])
+    let next = first
+    for i in 0..label.len() {
+        let c = fold_key(label[i])
+        if j < word.len() && c == next {
+            j += 1
+            if j < word.len() { next = fold_key(word[j]) }
+            streak += if i == 0 || label[i-1] == ' ' { 4 } else { 1 }
+        }
+        if c != first || word.len() > label.len() - i { continue }
+        let k: u64 = 1
+        while k < word.len() && fold_key(label[i+k]) == fold_key(word[k]) { k += 1 }
+        if k != word.len() { continue }
+        let score: i64 = if i == 0 { 160 } else if label[i-1] == ' ' { 130 } else { 90 }
+        if i+k == label.len() || label[i+k] == ' ' {
+            score += 35
+            if i == 0 { return score }
+        }
+        best = std.num.max(best, score)
+    }
+    if best >= 0 { return best }
+    if j == word.len() { std.num.min(streak, 70) } else { -1 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn command_score(label: [u8], query: [u8]) -> i64 {
+    if label.len() > 4096 { return -1 }
+    let score: i64 = 0
+    let i: u64 = 0
+    while i < query.len() {
+        if query[i] <= 32 { i += 1; continue }
+        let start = i
+        while i < query.len() && query[i] > 32 { i += 1 }
+        let rank = word_rank(label, query[start..i])
+        if rank < 0 { return -1 }
+        score += rank
+    }
+    score
+}
+
+// Read the NUL-separated UTF-8 menu labels in one pass. This small
+// registry fits a stable insertion sort. AppKit reuses both buffers.
+@budget(max_heap_allocs: 0)
+@export("ember_command_order")
+pub fn command_order(labels: [u8], query: [u8], mut scores: [i64], mut rows: [u64]) -> u64 {
+    if scores.len() < rows.len() || query.len() > 256 { return 0 }
+    let count: u64 = 0
+    let from: u64 = 0
+    for i in 0..rows.len() {
+        let end = std.bytes.find_byte(labels, from, labels.len(), 0)
+        if end == labels.len() { break }
+        let score = command_score(labels[from..end], query)
+        from = end+1
+        if score < 0 { continue }
+        let at = count
+        while at > 0 && scores[at-1] < score {
+            rows[at] = rows[at-1]
+            scores[at] = scores[at-1]
+            at -= 1
+        }
+        rows[at] = i
+        scores[at] = score
+        count += 1
+    }
+    count
+}
+
+test "palette skips misses and keeps tied commands in menu order" {
+    let labels = "Copy Frame\0Play\0Frame Left\0New Frame\0Frame Right\0"
+    let rows: Vec<u64> = Vec.filled(5, 0)
+    let scores: Vec<i64> = Vec.filled(5, 0)
+    assert command_order(labels, "frame", mut scores, mut rows) == 4
+    assert rows[0] == 2 && rows[1] == 4 && rows[2] == 0 && rows[3] == 3
+    assert command_order("A\0Missing", "a", mut scores, mut rows) == 1
+    let small: Vec<i64> = [8]
+    assert command_order(labels, "x", mut small, mut rows) == 0 && small[0] == 8
+}
+
+test "palette ranks words and abbreviations and allows out-of-order search" {
+    assert command_score("Save Last 30 Seconds…", "30 SAVE") > 200
+    assert command_score("Copy Subtitle Line", "csl") > 0
+    assert command_score("Save Selection…", "save") > command_score("Autosave", "save")
+    assert command_score("Show Milliseconds", "millis other") == -1
+    assert command_score("Mark In", "   ") == 0
+    assert command_score("Mark In", "mark in") > command_score("Mark In", "min")
+}
+
+priv fn set_jump(mut s: Session, index: i64, seconds: i64) needs { Mac } {
+    if index < 0 || index > 2 || seconds < 1 || seconds > 3600 { return }
+    s.skips[index.to_u64()] = seconds
+    emit("skipSeconds", index, "$seconds")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn seek_step(s: Session, direction: i64) -> i64 {
+    if direction < -3 || direction > 3 || direction == 0 { return 0 }
+    if direction > 0 { s.skips[(direction-1).to_u64()] * 1000 }
+    else { -s.skips[(-direction-1).to_u64()] * 1000 }
+}
+
+test "short, standard and long jumps use independent settings" {
+    let s = Session {}
+    assert seek_step(s, -1) == -5000 && seek_step(s, 2) == 10000 && seek_step(s, -3) == -60000
+    s.skips[1] = 17
+    assert seek_step(s, -2) == -17000 && seek_step(s, 2) == 17000
+    assert seek_step(s, 3) == 60000 && seek_step(s, 1) == 5000
+    assert seek_step(s, -4) == 0
+}

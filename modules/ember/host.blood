@@ -8,6 +8,7 @@ priv extern service Mac {
     fn read(mut out: [u8]) = "ember_read"
     fn get(key: [u8]) -> i64 = "ember_get"
     fn results(index: [i64], text: [u8], cursor: i64) = "ember_results"
+    fn filter_queue(hits: [u64], cursor: i64) = "ember_filter_queue"
     fn send(key: [u8], value: i64, text: [u8]) = "ember_send"
 }
 

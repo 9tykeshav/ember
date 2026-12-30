@@ -1,0 +1,31 @@
+namespace ember
+
+// A folder is an explicit expansion of the single open movie. NUL cannot
+// occur in a path, unlike a tab or newline. Keep the current decoder, clock,
+// tracks and marks, and never replace an existing multi-file queue.
+priv fn include_folder(mut s: Session, paths: str) -> bool {
+    if s.cursor != 0 || s.queue.len() != 1 || paths.is_empty() { return false }
+    let files = paths.split("\0")
+    if files.len() < 2 { return false }
+    for i in 0..files.len() {
+        if files[i] == s.queue[0] {
+            s.cursor = i.to_i64()
+            s.queue = move files
+            s.queue_search = QueueSearch {}
+            return true
+        }
+    }
+    false
+}
+
+test "expand the current file in place only when it belongs to the returned folder" {
+    let s = Session { cursor: 0, playing: true, rate: 140 }
+    s.queue.push("/a/Part 2.mov")
+    s.timeline.loop_in = 2123
+    assert !include_folder(mut s, "/b/a.mp4\0/b/b.mp4")
+    assert s.queue.len() == 1 && s.cursor == 0
+    assert include_folder(mut s, "/a/A\nB.mov\0/a/Part 2.mov\0/a/Part 10.mov")
+    assert s.cursor == 1 && s.queue.len() == 3 && s.queue[0] == "/a/A\nB.mov"
+    assert s.timeline.loop_in == 2123 && s.playing && s.rate == 140
+    assert !include_folder(mut s, "/a/Part 2.mov\0/b/extra.mov")
+}

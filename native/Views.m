@@ -162,6 +162,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     NSTimeInterval _downTime;
     BOOL _moved;
     NSInteger _axis;
+    BOOL _seeking;
     double _dx,_dy;
     NSTimer *_scrollTimer;
 }
@@ -202,24 +203,27 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 - (void)mouseUp:(NSEvent *)event {
     [self trackPointerAt:event.locationInWindow];
     if (_moved) return;
-    if (event.clickCount==2) Tap(self.watching?@"full":@"browse");
+    if (event.clickCount==2) {
+        if (self.watching) self.clickAction(YES); else Tap(@"browse");
+    }
     else if (event.clickCount==1 && self.watching) {
         // Reveal immediately on mouse-down. Wait only for the remaining
         // double-click interval before committing the playback change.
+        if (self.instantClick) { [self click]; return; }
         NSTimeInterval wait=NSEvent.doubleClickInterval-(event.timestamp-_downTime);
         [self performSelector:@selector(click) withObject:nil afterDelay:MAX(0,wait)];
     }
 }
-- (void)click { if (self.watching) Tap(@"toggle"); }
+- (void)click { if (self.watching && self.clickAction) self.clickAction(NO); }
 - (void)rightMouseDown:(NSEvent *)e { if (self.context) self.context(e); }
 - (void)resetGesture {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(click) object:nil];
-    _axis=0; _dx=_dy=0;
+    _axis=0; _dx=_dy=0; _seeking=NO;
     [_scrollTimer invalidate];
     _scrollTimer=nil;
 }
 - (void)finishScroll:(BOOL)cancel {
-    if (_axis==1 && self.seekGesture) self.seekGesture(-_dx*.035,YES,cancel);
+    if (_seeking && self.seekGesture) self.seekGesture((_axis==1?-_dx:_dy)*.035,YES,cancel);
     [self resetGesture];
 }
 - (void)scrollX:(CGFloat)x y:(CGFloat)y phase:(NSEventPhase)phase {
@@ -228,10 +232,19 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     _dx=fmax(-1e6,fmin(1e6,_dx+x));
     _dy=fmax(-1e6,fmin(1e6,_dy+y));
     if (!_axis) _axis=ember_scroll_axis(llround(fabs(_dx)),llround(fabs(_dy)));
-    if (_axis==1 && self.seekGesture) self.seekGesture(-_dx*.035,NO,NO);
-    if (_axis==2) {
-        NSInteger amount=trunc(_dy*.4);
-        if (amount) { _dy-=amount/.4; Send(@"adjustVolume",amount,nil); }
+    if (_axis) {
+        NSString *mode=_axis==1?self.horizontal:self.vertical;
+        double delta=_axis==1?-_dx:_dy;
+        if ([mode isEqual:@"seek"] && self.seekGesture) {
+            _seeking=YES;
+            self.seekGesture(delta*.035,NO,NO);
+        } else if ([mode isEqual:@"volume"]) {
+            NSInteger amount=trunc(delta*.4);
+            if (amount) {
+                if (_axis==1) _dx+=amount/.4; else _dy-=amount/.4;
+                Send(@"adjustVolume",amount,nil);
+            }
+        }
     }
     if (phase&(NSEventPhaseEnded|NSEventPhaseCancelled)) {
         [self finishScroll:(phase&NSEventPhaseCancelled)!=0]; return;
@@ -249,11 +262,16 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     if (self.pointerInside) self.pointerInside(YES);
     CGFloat x=e.scrollingDeltaX,y=e.scrollingDeltaY;
     if (e.hasPreciseScrollingDeltas) [self scrollX:x y:y phase:e.phase];
-    else if (fabs(x)>fabs(y)) Send(@"relative",llround(-x*1500),nil);
-    else if (y) Send(@"adjustVolume",llround(y*3),nil);
+    else {
+        BOOL horizontal=fabs(x)>fabs(y);
+        CGFloat delta=horizontal?-x:y;
+        NSString *mode=horizontal?self.horizontal:self.vertical;
+        if ([mode isEqual:@"seek"]) Send(@"relative",llround(delta*1500),nil);
+        else if ([mode isEqual:@"volume"]) Send(@"adjustVolume",llround(delta*3),nil);
+    }
 }
 - (void)magnifyWithEvent:(NSEvent *)event {
-    if (self.watching && self.magnify && isfinite(event.magnification)) self.magnify(event.magnification);
+    if (!self.disablePinch && self.watching && self.magnify && isfinite(event.magnification)) self.magnify(event.magnification);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     if (![sender.draggingPasteboard canReadObjectForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}]) return NSDragOperationNone;
@@ -353,6 +371,12 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
             [[NSColor colorWithWhite:0 alpha:.7] setFill];
             NSRectFill(NSMakeRect(5+w*x,y-h/2,2,h));
         }
+    }
+    if (_loopIn>=0 && _loopOut>_loopIn && _duration>0) {
+        CGFloat a=6+w*_loopIn/_duration, b=6+w*_loopOut/_duration;
+        NSColor *gold=[NSColor colorWithSRGBRed:1 green:.82 blue:.46 alpha:_selectionOnly?.90:.65];
+        [gold setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(a,y-2.5,b-a,5) xRadius:2 yRadius:2] fill];
     }
     double times[]={_anchor,_loopIn,_loopOut};
     for (int i=0;i<3;i++) {

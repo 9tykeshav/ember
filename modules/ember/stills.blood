@@ -1,0 +1,102 @@
+namespace ember
+
+// The path is chosen by AppKit. Names never disclose the source filename.
+// Use monotonically increasing numbers so Finder's filename sort is useful.
+@budget(max_heap_allocs: 0)
+@export("ember_frame_name")
+pub fn frame_name(mut out: [u8], n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let digits: u64 = 4
+    let extra = n / 10000
+    while extra > 0 { digits += 1; extra /= 10 }
+    let prefix = "Frame "
+    let suffix = ".png"
+    let len = prefix.len() + digits + suffix.len()
+    if len > out.len() { return 0 }
+    for i in 0..prefix.len() { out[i] = prefix.byte(i) }
+    let value = n
+    for i in 0..digits {
+        out[prefix.len() + digits - 1 - i] = '0' + (value % 10).to_u8()
+        value /= 10
+    }
+    for i in 0..suffix.len() { out[prefix.len() + digits + i] = suffix.byte(i) }
+    len
+}
+
+// The native renderer supplies the decoded aspect of the first tile.
+@budget(max_heap_allocs: 0)
+@export("ember_sheet_columns")
+pub fn sheet_columns(count: u64, portrait: bool) -> u64 {
+    let wide: u64 = match count {
+        1 => 1
+        4 => 2
+        6 => 3
+        12 => 4
+        _ => return 0
+    }
+    if portrait { count / wide } else { wide }
+}
+
+priv fn frame_stamp(ms: i64) -> str {
+    clip_stamp(ms).replace(":", "-")
+}
+
+// Sample the interior of each interval. Short selections get fewer tiles.
+// Keep both labels and requests on the same absolute movie clock.
+priv fn sheet_plan(span: Clip) -> str {
+    let length = span.end - span.start
+    if length <= 0 || span.start < 0 || span.end > 31536000000 { return "" }
+    let count: i64 = if length < 200 { 1 } else if length < 800 { 4 } else if length < 2000 { 6 } else { 12 }
+    let plan = "Sheet ${frame_stamp(span.start)} – ${frame_stamp(span.end)}.png"
+    for i in 0..count.to_u64() {
+        let ms = span.start + (i.to_i64() * 2 + 1) * length / (2 * count)
+        plan.push("\n$ms|${clip_stamp(ms)}")
+    }
+    move plan
+}
+
+priv fn stills(s: Session, key: str) needs { Mac } {
+    if s.cursor < 0 { return }
+    if key == "contactSheet" {
+        let duration = Mac.get("duration")
+        let span = Clip { start: 0, end: duration }
+        if s.timeline.loop_in >= 0 {
+            let .Some(marked) = clip_range(s.timeline, Mac.get("time"), duration, 0) else {
+                note("Mark an end after the start")
+                return
+            }
+            span = marked
+        }
+        let plan = sheet_plan(span)
+        if plan.is_empty() { note("No range to capture"); return }
+        emit("stills", 2, plan)
+    } else if key == "saveFrame" {
+        emit("stills", 0, "Frame ${frame_stamp(Mac.get("time"))}.png")
+    } else if key == "numberedFrame" { tell("stills", 1) }
+    else if key == "resetFrameFolder" { tell("stills", 3) }
+}
+
+test "numbered frames sort and expand without truncation or overwrites" {
+    let buf: Vec<u8> = Vec.filled(32, 0)
+    assert frame_name(mut buf, 0) == 0
+    let n = frame_name(mut buf, 7)
+    assert std.text.from_utf8_slice(buf[0..n])? == "Frame 0007.png"
+    let m = frame_name(mut buf, 10000)
+    assert std.text.from_utf8_slice(buf[0..m])? == "Frame 10000.png"
+    let short: Vec<u8> = Vec.filled(8, 0)
+    assert frame_name(mut short, 1) == 0
+    let max = frame_name(mut buf, std.u64.MAX)
+    assert std.text.from_utf8_slice(buf[0..max])? == "Frame 18446744073709551615.png"
+}
+
+test "sheet sampling uses movie times, fits short clips and stays before the out point" {
+    assert sheet_columns(12, false) == 4 && sheet_columns(12, true) == 3
+    assert sheet_columns(4, true) == 2 && sheet_columns(6, true) == 2
+    assert sheet_columns(7, true) == 0 && sheet_columns(1, false) == 1
+    let full = sheet_plan(Clip { start: 1500, end: 13500 }).lines()
+    assert full.len() == 13 && full[1] == "2000|00:02.000" && full[12] == "13000|00:13.000"
+    assert sheet_plan(Clip { start: 10, end: 10 }).is_empty()
+    let one = sheet_plan(Clip { start: 9000999, end: 9001000 }).lines()
+    assert one.len() == 2 && one[1] == "9000999|2:30:00.999"
+    assert !one[0].contains(":") && one[0].ends_with(".png")
+}

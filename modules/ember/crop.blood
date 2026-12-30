@@ -1,0 +1,85 @@
+namespace ember
+
+// Follow 32 evenly spaced rays from an edge. A sharp transition from a
+// nearly black strip to several bright samples distinguishes a matte from
+// a vignette, faint compression noise or an isolated subtitle stroke.
+priv fn matte_depth(y: [u8], across: u64, along: u64, step: u64, pitch: u64,
+                    offset: u64, black: u8, reverse: bool) -> u64 {
+    let boundary: u64 = 0
+    for depth in 0..(along * 42 / 100) {
+        let pos = if reverse { along - depth - 1 } else { depth }
+        let base = pos * pitch + offset
+        let visible: u64 = 0
+        let bright: u64 = 0
+        for i in 0..32 {
+            let value = y[base + ((2*i+1)*across / 64) * step]
+            if value > black + 6 { visible += 1 }
+            if value > black + 18 { bright += 1 }
+        }
+        if visible >= 2 && boundary == 0 {
+            if depth < 3 { return 0 }
+            boundary = depth
+        }
+        if boundary > 0 {
+            if bright >= 4 { return boundary }
+            if depth >= boundary + 3 { return 0 }
+        }
+    }
+    0
+}
+
+// Report pixels per side in source orientation. Require matching edges
+// and choose the thinner strip so uneven encoder padding can't cut into
+// the picture. P010 stores its most significant eight bits in byte 1.
+@budget(max_heap_allocs: 0)
+@export("ember_black_bar")
+pub fn black_bar(y: [u8], stride: u64, width: u64, height: u64,
+                 sample: u64, black: u8, sides: bool) -> u64 {
+    if (sample != 1 && sample != 2) || (black != 0 && black != 16) { return 0 }
+    if width < 32 || height < 32 || width > 8192 || height > 8192 ||
+        stride < width * sample || stride > 1048576 ||
+        y.len() < (height - 1) * stride + width * sample { return 0 }
+    let across = if sides { height } else { width }
+    let along = if sides { width } else { height }
+    let step = if sides { stride } else { sample }
+    let pitch = if sides { sample } else { stride }
+    let a = matte_depth(y, across, along, step, pitch, sample - 1, black, false)
+    if a == 0 { return 0 }
+    let b = matte_depth(y, across, along, step, pitch, sample - 1, black, true)
+    let tolerance = 2 + along / 1000
+    if a > b + tolerance || b > a + tolerance { return 0 }
+    if a < b { a } else { b }
+}
+
+test "crop both axes of a padded video range frame but reject text over one edge" {
+    let y: Vec<u8> = Vec.filled(112*64, 255)
+    for row in 0..64 {
+        for x in 0..96 {
+            y[row*112+x] = if x >= 30 && x < 65 && row >= 7 && row < 57 { 129 } else { 18 }
+        }
+    }
+    assert black_bar(y, 112, 96, 64, 1, 16, true) == 30
+    assert black_bar(y, 112, 96, 64, 1, 16, false) == 7
+    assert black_bar(y, 112, 96, 64, 1, 0, false) == 0
+    for x in 32..60 { y[62*112+x] = 210 }
+    assert black_bar(y, 112, 96, 64, 1, 16, false) == 0
+    assert black_bar(y[0..(112*63+95)], 112, 96, 64, 1, 16, true) == 0
+}
+
+test "crop ten bit full range and leave dark, sparse, uneven or malformed frames alone" {
+    let p: Vec<u8> = Vec.filled(64*128, 0)
+    assert black_bar(p, 128, 64, 64, 2, 0, true) == 0
+    for row in 0..64 {
+        for x in 0..64 {
+            p[row*128+2*x] = 192
+            if row >= 8 && row < 56 { p[row*128+2*x+1] = 80 }
+        }
+    }
+    assert black_bar(p, 128, 64, 64, 2, 0, false) == 8
+    assert black_bar(p, 128, 64, 64, 2, 0, true) == 0
+    for x in 0..64 { p[4*128+2*x+1] = 96 }
+    assert black_bar(p, 128, 64, 64, 2, 0, false) == 0
+    assert black_bar(p, 127, 64, 64, 2, 0, false) == 0
+    assert black_bar(p, 128, 0, 64, 2, 0, true) == 0
+    assert black_bar(p, 128, 64, 8193, 2, 0, false) == 0
+}

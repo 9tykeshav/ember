@@ -4,10 +4,12 @@
 // requested by AppKit materialize an Objective-C row and a string.
 @interface EmberResults : NSObject
 @property(nonatomic,readonly) NSUInteger count;
+- (EmberResults *)filteredBy:(NSData *)indices;
 - (NSArray *)objectAtIndexedSubscript:(NSUInteger)row;
 @end
 
 @protocol EmberHost <NSObject>
+- (void)filterQueue:(NSData *)indices cursor:(NSInteger)cursor;
 - (void)showResults:(EmberResults *)results cursor:(NSInteger)cursor;
 - (void)execute:(NSString *)key value:(int64_t)value text:(NSString *)text;
 - (int64_t)readClock:(NSString *)key;

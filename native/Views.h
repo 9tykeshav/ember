@@ -24,7 +24,9 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 @property(copy) void (^pointerInside)(BOOL inside);
 - (void)trackPointerAt:(NSPoint)windowPoint;
 @property(copy) void (^context)(NSEvent *event);
-@property BOOL watching,draggingFiles;
+@property BOOL watching,draggingFiles,instantClick,disablePinch;
+@property(copy) void (^clickAction)(BOOL twice);
+@property(copy) NSString *horizontal,*vertical;
 @property(copy) BOOL (^pan)(CGFloat dx,CGFloat dy);
 @property(copy) void (^seekGesture)(double delta,BOOL end,BOOL cancel);
 - (void)resetGesture;
@@ -44,7 +46,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 @property NSImageView *still;
 @property NSTextField *previewTime;
 @property NSView *popover;
-@property BOOL dragging,precise;
+@property BOOL dragging,precise,selectionOnly;
 - (void)previewTimeAt:(double)time;
 - (void)exit;
 @end

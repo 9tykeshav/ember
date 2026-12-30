@@ -2,6 +2,7 @@ namespace ember
 
 priv struct Session {
     queue: Vec<str> = []
+    queue_search: QueueSearch = QueueSearch {}
     cursor: i64 = -1
     timeline: Timeline = Timeline {}
     rate: i64 = 100
@@ -10,6 +11,8 @@ priv struct Session {
     incognito: bool = false
     playing: bool = false
     queue_mode: i64 = 0
+    auto_folder: bool = false
+    skips: Vec<i64> = [5, 10, 60]
     second_track: i64 = -1
     second_shown: i64 = -1
     second_offset: i64 = 0
@@ -98,6 +101,7 @@ priv fn switch_file(mut s: Session, index: i64) needs { Mac } {
     if index < 0 || index >= s.queue.len().to_i64() { return }
     save(s)
     s.cursor = index
+    s.queue_search = QueueSearch {}
     s.timeline = Timeline {}
     s.tracks.clear()
     s.transcript.reset()
@@ -155,7 +159,8 @@ priv fn cue_now(mut s: Session, ms: i64) needs { Mac } {
 // changes or the loop wraps. Return an absolute playback time so work done
 // by the host between this tick and scheduling does not introduce drift.
 priv fn next_change(s: Session, ms: i64) -> i64 {
-    let next = if s.timeline.origin.is_none() && s.timeline.loop_out > ms { s.timeline.loop_out } else { -1 }
+    let end = loop_end(s.timeline)
+    let next = if s.timeline.origin.is_none() && end > ms { end } else { -1 }
     let until = s.timeline.replay_until
     if until > ms && (next < 0 || until < next) { next = until }
     if s.visible || until > ms {
@@ -200,6 +205,9 @@ test "sleep until the next subtitle, replay or loop boundary" {
     assert next_change(s, 3200) == 4800
     s.timeline.loop_out = 3500
     assert next_change(s, 3200) == 3500
+    s.timeline.selection_only = true
+    assert next_change(s, 3200) == 4800
+    s.timeline.selection_only = false
     preview(mut s.timeline, 6000, false)
     assert next_change(s, 3200) == 4800
 }
@@ -230,7 +238,7 @@ priv struct Results {
     text: std.bytes.Writer = std.bytes.Writer.new()
 }
 
-priv fn result(mut out: Results, kind: i64, position: i64, text: str) {
+priv fn result(mut out: Results, kind: i64, position: i64, text: view str) {
     out.index.push(kind)
     out.index.push(position)
     out.index.push(out.text.len().to_i64())
@@ -247,10 +255,22 @@ test "result offsets count UTF-8 bytes and keep signed timestamps" {
     assert (std.text.from_utf8_slice(out.text.view_of()) ?? "") == "¡Sí!雨"
 }
 
+// Capture display names once when opening or replacing the queue. Later
+// searches send just the original row IDs. A nonnegative cursor restores
+// the complete snapshot, distinct from a filter with zero hits.
+priv fn filter_rows(mut s: Session) needs { Mac } {
+    if s.query.trim_view().is_empty() { Mac.filter_queue([], s.cursor); return }
+    queue_filter(mut s.queue_search, s.queue, s.query)
+    Mac.filter_queue(s.queue_search.hits, -1)
+}
+
 priv fn rows(mut s: Session) needs { Mac } {
     let out = Results {}
     if s.panel == "list" {
-        for i in 0..s.queue.len() { result(mut out, 0, i.to_i64(), s.queue[i]) }
+        out.index.reserve(4 * s.queue.len())
+        for i in 0..s.queue.len() {
+            result(mut out, 0, i.to_i64(), std.path.file_name_view(s.queue[i]) ?? "")
+        }
     } else {
         let needle = s.query.trim().lower()
         let stamp = position(needle)
@@ -268,10 +288,12 @@ priv fn rows(mut s: Session) needs { Mac } {
         }
     }
     Mac.results(out.index, out.text.view_of(), s.cursor)
+    if s.panel == "list" && !s.query.trim_view().is_empty() { filter_rows(mut s) }
 }
 
 priv fn panel(mut s: Session, key: str) needs { Mac } {
     if key != "find" { s.transcript.reset() }
+    if key != "list" { s.queue_search = QueueSearch {} }
     s.panel = key.clone()
     s.query = ""
     emit("panel", 0, key)
@@ -326,10 +348,44 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             save(s)
             s.cursor = -1
             s.queue.clear()
+            s.queue_search = QueueSearch {}
         }
         "enqueue" => s.queue.push(text.clone())
+        "enqueueBatch" => { if !text.is_empty() { s.queue = text.split("\0") } }
         "start" => switch_file(mut s, 0)
         "choose" => switch_file(mut s, value)
+        "firstMatch" => {
+            if s.panel != "list" || s.queue.is_empty() { return }
+            let index: i64 = 0
+            if !text.trim().is_empty() {
+                queue_filter(mut s.queue_search, s.queue, text)
+                if s.queue_search.hits.is_empty() { return }
+                index = s.queue_search.hits[0].to_i64()
+            }
+            if index == s.cursor { panel(mut s, "") }
+            else { switch_file(mut s, index) }
+        }
+        "autoFolder" | "restoreFolder" => {
+            s.auto_folder = if key == "restoreFolder" { value == 1 } else { !s.auto_folder }
+            tell("autoFolder", if s.auto_folder { 1 } else { 0 })
+            if key == "autoFolder" && s.auto_folder && !s.incognito && s.cursor == 0 && s.queue.len() == 1 {
+                tell("scanFolder", 1)
+            }
+        }
+        "folderQueue" => {
+            if s.cursor == 0 && s.queue.len() == 1 { tell("scanFolder", 0) }
+        }
+        "folderResults" => {
+            if value == 1 && (!s.auto_folder || s.incognito) { return }
+            if include_folder(mut s, text) {
+                tell("queueIndex", s.cursor)
+                tell("queueSize", s.queue.len().to_i64())
+                if value == 0 {
+                    cancel(mut s)
+                    panel(mut s, "list")
+                } else if s.panel == "list" { rows(mut s) }
+            } else if value == 0 { note("No other videos in this folder") }
+        }
         "retry" => switch_file(mut s, s.cursor)
         "prev" => switch_file(mut s, s.cursor - 1)
         "next" => switch_file(mut s, s.cursor + 1)
@@ -341,6 +397,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             s.query = ""
             s.marks.clear()
             s.queue.clear()
+            s.queue_search = QueueSearch {}
             s.tracks.clear()
             s.transcript.reset()
             s.timeline = Timeline {}
@@ -356,6 +413,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
                 }
             }
             play(mut s, s.playing)
+            if s.auto_folder && !s.incognito && s.queue.len() == 1 { tell("scanFolder", 1) }
         }
         "queueMode" => {
             s.queue_mode = std.num.clamp(value, 0, 3)
@@ -372,7 +430,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             let next = if s.stop_once { -1 } else { next_video(s.cursor, s.queue.len().to_i64(), s.queue_mode) }
             s.stop_once = false
             if s.notice >= 0 { s.notice = -1; emit("upNext", -1, "") }
-            if s.timeline.origin.is_none() && s.timeline.loop_out >= 0 {
+            if s.timeline.origin.is_none() && loop_end(s.timeline) >= 0 {
                 jump(s.timeline.loop_in)
                 play(mut s, true)
             } else if s.timeline.origin.is_some() {
@@ -403,14 +461,15 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
         "play" => play(mut s, true)
         "pause" => play(mut s, false)
         "tick" | "quietTick" => {
-            if s.playing && !s.scrubbing && s.timeline.origin.is_none() && s.timeline.loop_out > 0 && value >= s.timeline.loop_out {
+            let end = loop_end(s.timeline)
+            if s.playing && !s.scrubbing && s.timeline.origin.is_none() && end > 0 && value >= end {
                 jump(s.timeline.loop_in)
             }
             cue_now(mut s, value)
             let wake = next_change(s, value)
             if s.queue.len() > 1 {
                 let next = next_video(s.cursor, s.queue.len().to_i64(), s.queue_mode)
-                let show = if s.playing && !s.scrubbing && !s.stop_once && s.timeline.loop_out < 0 && s.panel.is_empty() && s.timeline.origin.is_none() {
+                let show = if s.playing && !s.scrubbing && !s.stop_once && end < 0 && s.panel.is_empty() && s.timeline.origin.is_none() {
                     next_notice(value, Mac.get("duration"), next, s.cursor)
                 } else { -1 }
                 let offer = if show >= 0 && value >= show { next } else { -1 }
@@ -455,18 +514,33 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             tell("play", if s.playing { 1 } else { 0 })
         }
         "seek" => jump(value)
-        "back" => jump(Mac.get("time") - 10000)
-        "forward" => jump(Mac.get("time") + 10000)
+        "skipSetting" => set_jump(mut s, value, std.num.parse_i64(text) ?? 0)
+        "back" => jump(Mac.get("time") + seek_step(s, -2))
+        "forward" => jump(Mac.get("time") + seek_step(s, 2))
+        "skip" => jump(Mac.get("time") + seek_step(s, value))
         "frame" => {
             play(mut s, false)
             tell("frame", value)
         }
         "loop" => {
+            let selected = s.timeline.selection_only && s.timeline.loop_out >= 0
+            if selected && s.timeline.loop_out <= s.timeline.loop_in + 200 {
+                note("Selection too short to loop")
+                return
+            }
             let label = mark_loop(mut s.timeline, Mac.get("time"))
-            tell("loopIn", s.timeline.loop_in)
-            tell("loopOut", s.timeline.loop_out)
+            publish_loop(s)
+            if selected { jump(s.timeline.loop_in) }
             note(label)
         }
+        "clipMark" => {
+            let label = mark_clip(mut s.timeline, value, Mac.get("time"), Mac.get("duration"))
+            publish_loop(s)
+            note(label)
+        }
+        "exportClip" => save_clip(s, value)
+        "saveFrame" | "numberedFrame" | "contactSheet" | "resetFrameFolder" => stills(s, key)
+        "lineJump" | "lineLoop" | "copyLine" | "copyTranscript" => dialogue(mut s, key, value)
         "pin" => {
             let ms = Mac.get("time")
             if s.cursor >= 0 {
@@ -495,9 +569,11 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             }
         }
         "query" => {
+            if s.panel.is_empty() { return }
             s.dirty = false
             s.query = text.clone()
-            rows(mut s)
+            if s.panel == "list" { filter_rows(mut s) }
+            else { rows(mut s) }
         }
         "preview" => peek(mut s, value, true)
         "accept" => {

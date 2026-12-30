@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Save the last 30 seconds or a marked selection as a MOV on compatible files. Save full-size PNGs, sequential frames or a timestamped contact sheet.
+- Jump between subtitle lines, loop a line and copy bilingual dialogue or a timestamped transcript for the whole video or a selection.
+- Filter the play queue by filename. Queue nearby files once or automatically without restarting playback.
+- Use **⌘K** to find a command and **⌘,** to customize shortcuts, gestures and three jump distances.
+- Press **C** to detect and hide embedded black bars for the current video.
+- Blood ranks commands without heap allocations, reuses queue matches while you type and formats bilingual transcripts in a single output buffer. See the [M2 timings](benchmarks/0.3.0/README.md).
+
 ## 0.2.1
 
 - Portrait videos open in tall windows, including phone recordings that store their rotation separately. Small videos open in compact windows. In Fit mode, resizing the window preserves the picture's proportions.

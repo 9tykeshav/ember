@@ -1,0 +1,262 @@
+namespace ember
+
+// Use presentation times throughout. A short gap gives someone who just
+// heard a phrase time to copy or loop it without reaching back across a scene.
+@budget(max_heap_allocs: 0)
+priv fn recent_line(cues: Vec<captions.Cue>, ms: i64) -> i64 {
+    let active = captions.active(cues, ms)
+    if active >= 0 { return active }
+    let n = captions.upper_bound(cues, ms)
+    if n > 0 && ms - cues[n-1].end <= 3000 { (n-1).to_i64() } else { -1 }
+}
+
+// Skip equal starts in both directions. Previous in a gap means the last
+// line, while Previous on a line goes directly to the one before it.
+@budget(max_heap_allocs: 0)
+priv fn adjacent_line(cues: Vec<captions.Cue>, ms: i64, offset: i64, duration: i64, next: bool) -> i64 {
+    let now = ms - offset
+    if next {
+        let i = captions.upper_bound(cues, now)
+        if i < cues.len() && cues[i].start + offset < duration { return cues[i].start + offset }
+    } else {
+        let current = captions.active(cues, now)
+        let before = if current >= 0 { cues[current.to_u64()].start - 1 } else { now }
+        let n = captions.upper_bound(cues, before)
+        if n > 0 && cues[n-1].end + offset > 0 && ms > 0 {
+            return std.num.max(0, cues[n-1].start + offset)
+        }
+    }
+    -1
+}
+
+priv fn line_text(s: Session, cue: captions.Cue, ms: i64) -> str {
+    let text = cue.text.clone()
+    if s.second_track >= 0 && s.second_track < s.tracks.len().to_i64() {
+        let track = s.second_track.to_u64()
+        let start = std.num.max(0, cue.start + s.offset)
+        let end = cue.end + s.offset
+        let at = std.num.min(ms, end - 1)
+        let i = captions.active(s.tracks[track], at - s.second_offset)
+        // Translations can finish a little earlier than the original.
+        if i < 0 && at >= (start + end) / 2 {
+            i = captions.active(s.tracks[track], (start + end) / 2 - s.second_offset)
+        }
+        if i >= 0 && s.tracks[track][i.to_u64()].text != text {
+            text.push("\n")
+            text.push(s.tracks[track][i.to_u64()].text)
+        }
+    }
+    move text
+}
+
+// Append directly to the final string. Keep hours unpadded, including
+// for long recordings, and write exactly two digits for minutes and seconds.
+@inline
+priv fn note_time(mut text: str, ms: i64) {
+    let sec = ms.to_u64() / 1000
+    text.push(if text.is_empty() { "[" } else { "\n[" })
+    if sec >= 3600 {
+        std.text.push_u64(mut text, sec / 3600)
+        text.push(":")
+    }
+    let minutes = sec / 60 % 60
+    if minutes < 10 { text.push("0") }
+    std.text.push_u64(mut text, minutes)
+    text.push(if sec % 60 < 10 { ":0" } else { ":" })
+    std.text.push_u64(mut text, sec % 60)
+    text.push("] ")
+}
+
+// Merge by presentation time. Consume each translation once, even when
+// it spans several primary lines. Unpaired lines keep their own timestamps.
+priv fn dialogue_notes(s: Session, ms: i64, duration: i64, limit: u64) -> Option<str> {
+    let primary = s.selected.to_u64()
+    let dual = s.second_track >= 0 && s.second_track < s.tracks.len().to_i64()
+    let secondary = if dual { s.second_track.to_u64() } else { primary }
+    let from: i64 = 0
+    let until = duration
+    if s.timeline.loop_in >= 0 {
+        let .Some(range) = clip_range(s.timeline, ms, duration, 0) else { return .Some("") }
+        from = range.start
+        until = range.end
+    }
+    let a: u64 = 0
+    let b: u64 = 0
+    let na = captions.upper_bound(s.tracks[primary], until - s.offset - 1)
+    let nb = if dual { captions.upper_bound(s.tracks[secondary], until - s.second_offset - 1) } else { 0 }
+    let text = ""
+    while a < na || b < nb {
+        if a < na && s.tracks[primary][a].end + s.offset <= from { a += 1; continue }
+        if b < nb && s.tracks[secondary][b].end + s.second_offset <= from { b += 1; continue }
+        // Cue ends can overlap in any order. Estimate capacity only after
+        // skipping expired lines to avoid reserving a whole movie for a clip.
+        if text.is_empty() {
+            let estimate = (na - a + nb - b) * 48
+            std.text.reserve(mut text, std.num.min(limit, std.num.min(estimate, 512 * 1024)))
+        }
+        let ta = if a < na { s.tracks[primary][a].start + s.offset } else { until }
+        let tb = if b < nb { s.tracks[secondary][b].start + s.second_offset } else { until }
+        let use_a = a < na && (b == nb || ta < s.tracks[secondary][b].end + s.second_offset)
+        let use_b = b < nb && (a == na || tb < s.tracks[primary][a].end + s.offset)
+        note_time(mut text, std.num.max(from, std.num.min(ta, tb)))
+        if use_a {
+            if text.len() + s.tracks[primary][a].text.len() > limit { return .None }
+            text.push(s.tracks[primary][a].text)
+        }
+        if use_b && (!use_a || s.tracks[primary][a].text != s.tracks[secondary][b].text) {
+            if use_a { text.push("\n") }
+            if text.len() + s.tracks[secondary][b].text.len() > limit { return .None }
+            text.push(s.tracks[secondary][b].text)
+        }
+        if use_a { a += 1 }
+        if use_b { b += 1 }
+    }
+    .Some(move text)
+}
+
+priv fn update_line_loop(mut s: Session, start: i64, end: i64) needs { Mac } {
+    s.timeline.loop_in = start
+    s.timeline.loop_out = end
+    s.timeline.selection_only = false
+    publish_loop(s)
+}
+
+priv fn dialogue(mut s: Session, key: str, value: i64) needs { Mac } {
+    let index = s.selected.to_u64()
+    let duration = Mac.get("duration")
+    if duration <= 0 || index >= s.tracks.len() || s.tracks[index].is_empty() {
+        note("No subtitle lines available")
+        return
+    }
+    let ms = Mac.get("time")
+    if key == "copyTranscript" {
+        if dialogue_notes(s, ms, duration, 8388608) is .Some(text) {
+            if text.is_empty() { note("No subtitle lines in this range") }
+            else { emit("copyText", 1, text) }
+        } else { note("Transcript too large · select a shorter range") }
+        return
+    }
+    if key == "lineJump" {
+        let to = adjacent_line(s.tracks[index], ms, s.offset, duration, value > 0)
+        if to < 0 {
+            note(if value > 0 { "No next line" } else { "No previous line" })
+            return
+        }
+        if s.timeline.origin.is_none() {
+            s.return_point = .Some(Anchor { ms, playing: s.playing })
+            tell("anchor", ms)
+            if loop_end(s.timeline) >= 0 && (to < s.timeline.loop_in || to >= s.timeline.loop_out) {
+                update_line_loop(mut s, -1, -1)
+            }
+        }
+        jump(to)
+        return
+    }
+    let line = recent_line(s.tracks[index], ms - s.offset)
+    if line < 0 || s.tracks[index][line.to_u64()].end + s.offset <= 0 {
+        note("No current subtitle line")
+        return
+    }
+    if key == "copyLine" {
+        emit("copyText", 0, line_text(s, s.tracks[index][line.to_u64()], ms))
+        return
+    }
+    let start = std.num.max(0, s.tracks[index][line.to_u64()].start + s.offset)
+    let end = std.num.min(duration, s.tracks[index][line.to_u64()].end + s.offset)
+    if end <= start + 200 { note("Line too short to loop"); return }
+    if s.timeline.loop_in == start && loop_end(s.timeline) == end {
+        update_line_loop(mut s, -1, -1)
+        note("Loop cleared")
+        return
+    }
+    if s.timeline.origin.is_some() {
+        commit(mut s)
+        panel(mut s, "")
+    }
+    jump(start)
+    update_line_loop(mut s, start, end)
+    play(mut s, true)
+    note("Looping line · ${timecode(start)}")
+}
+
+test "dialogue navigation skips equal starts, respects delays and stays inside the movie" {
+    let cues = captions.parse("00:01 --> 00:02\nA\n\n00:03 --> 00:04\nB\n\n00:03 --> 00:05\nC\n\n00:06 --> 00:07\nD")
+    assert adjacent_line(cues, 3200, 200, 6500, false) == 1200
+    assert adjacent_line(cues, 3200, 200, 6500, true) == 6200
+    assert adjacent_line(cues, 5500, 200, 6500, false) == 3200
+    assert adjacent_line(cues, 3200, 200, 6200, true) == -1
+    assert adjacent_line(cues, 1500, -1500, 6500, false) == 0
+    assert adjacent_line(cues, 1000, -2000, 6500, false) == -1
+    assert recent_line(cues, 500) == -1 && recent_line(cues, 3000) == 2
+    assert recent_line(cues, 9500) == 3 && recent_line(cues, 10100) == -1
+}
+
+test "dialogue notes use both clocks, preserve unpaired lines and clip at loop edges" {
+    let s = Session {}
+    s.tracks.push(captions.parse("00:01 --> 00:02\n雨\n\n00:03 --> 00:04\n風\n\n00:05 --> 00:06\n水"))
+    s.tracks.push(captions.parse("00:03 --> 00:06\nRain and wind\n\n00:07 --> 00:08\n水\n\n00:09 --> 00:10\nEnd"))
+    s.offset = 1000
+    s.second_track = 1
+    s.second_offset = -1000
+    assert line_text(s, s.tracks[0][0], 3300) == "雨\nRain and wind"
+    assert line_text(s, s.tracks[0][2], 6100) == "水"
+    s.second_offset = -1200
+    assert line_text(s, s.tracks[0][1], 4900) == "風\nRain and wind"
+    s.second_offset = -1000
+    assert (dialogue_notes(s, 0, 10000, 1024) ?? "") == "[00:02] 雨\nRain and wind\n[00:04] 風\n[00:06] 水\n[00:08] End"
+    assert dialogue_notes(s, 0, 10000, 10).is_none()
+    s.timeline.loop_in = 3000
+    s.timeline.loop_out = 6000
+    assert (dialogue_notes(s, 0, 10000, 1024) ?? "") == "[00:03] 風\nRain and wind"
+    s.second_track = -1
+    assert (dialogue_notes(s, 0, 10000, 1024) ?? "") == "[00:04] 風"
+    s.timeline.selection_only = true
+    s.timeline.loop_out = -1
+    assert dialogue_notes(s, 2500, 10000, 1024).get()?.is_empty()
+    assert (dialogue_notes(s, 6000, 10000, 1024) ?? "") == "[00:04] 風"
+}
+
+test "note timestamps match the player clock from seconds to multi-day recordings" {
+    let stamps: Vec<i64> = [0, 999, 1001, 60500, 3599999, 3600000, 3601000, 36000000, 360599999]
+    let text = ""
+    let expected = ""
+    for ms in stamps {
+        note_time(mut text, ms)
+        if !expected.is_empty() { expected.push("\n") }
+        expected.push("[${timecode(ms)}] ")
+    }
+    assert text == expected
+}
+
+test "notes retain early overlapping lines and enforce the UTF-8 byte limit" {
+    let s = Session {}
+    s.tracks.push(captions.parse("00:01 --> 00:07\nLong\n\n00:02 --> 00:04\nPast\n\n00:06 --> 00:09\n雨"))
+    s.timeline.loop_in = 5000
+    s.timeline.loop_out = 10000
+    let expected = "[00:05] Long\n[00:06] 雨"
+    assert dialogue_notes(s, 0, 25000, expected.len()).get()? == expected
+    assert dialogue_notes(s, 0, 25000, expected.len()-1).is_none()
+    s.second_track = 1
+    s.tracks.push(captions.parse("00:07 --> 00:08\nRain"))
+    let bilingual = "$expected\nRain"
+    assert dialogue_notes(s, 0, 25000, bilingual.len()).get()? == bilingual
+    assert dialogue_notes(s, 0, 25000, bilingual.len()-1).is_none()
+}
+
+// Time formatting and merging only. Parsing and AppKit are outside the loop.
+pub fn bench_dialogue_transcript(mut b: std.perf.Bencher) -> u64 {
+    let s = Session { second_track: 1, second_offset: 120 }
+    s.tracks.push([])
+    s.tracks.push([])
+    for i in 0..3600 {
+        let start = i.to_i64() * 2000
+        s.tracks[0].push(captions.Cue { start, end: start + 1700, text: "Look at the stars above us. $i" })
+        s.tracks[1].push(captions.Cue { start, end: start + 1600, text: "Mira las estrellas sobre nosotros. $i" })
+    }
+    let total: u64 = 0
+    while b.step() {
+        let notes = dialogue_notes(s, 0, 7200000, 8388608) ?? ""
+        total += notes.len()
+    }
+    total
+}

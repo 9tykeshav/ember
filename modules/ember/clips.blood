@@ -1,0 +1,99 @@
+namespace ember
+
+// All endpoints are movie times. Selecting a clip doesn't start a loop,
+// wake the subtitle timer, or require recording the preceding playback.
+@derive(Copy, Eq)
+priv struct Clip {
+    start: i64
+    end: i64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clip_range(t: Timeline, ms: i64, duration: i64, last: i64) -> Option<Clip> {
+    if duration <= 0 || last < 0 { return .None }
+    let end = adjusted(ms, 0, duration)
+    if last > 0 {
+        if end == 0 { return .None }
+        return .Some(Clip { start: std.num.max(0, end - last), end })
+    }
+    if t.loop_in < 0 { return .None }
+    if t.loop_out >= 0 { end = std.num.min(t.loop_out, duration) }
+    if end <= t.loop_in { return .None }
+    .Some(Clip { start: t.loop_in, end })
+}
+
+priv fn clip_stamp(ms: i64) -> str {
+    let part = ms % 1000
+    let digits = if part < 10 { "00$part" } else if part < 100 { "0$part" } else { "$part" }
+    "${timecode(ms)}.$digits"
+}
+
+priv fn mark_clip(mut t: Timeline, edge: i64, ms: i64, duration: i64) -> str {
+    if edge == 0 {
+        t.loop_in = -1
+        t.loop_out = -1
+        t.selection_only = false
+        return "Selection cleared"
+    }
+    if duration <= 0 { return "Open a video first" }
+    let at = adjusted(ms, 0, duration)
+    if edge < 0 {
+        if at >= duration { return "Choose a start before the end" }
+        t.loop_in = at
+        if at >= t.loop_out { t.loop_out = -1 }
+    } else {
+        if at <= std.num.max(0, t.loop_in) { return "Choose an end after the start" }
+        t.loop_in = std.num.max(0, t.loop_in)
+        t.loop_out = at
+    }
+    t.selection_only = true
+    if t.loop_out < 0 { return "In · ${clip_stamp(at)}   O to mark end" }
+    "${clip_stamp(t.loop_in)} – ${clip_stamp(t.loop_out)}"
+}
+
+priv fn publish_loop(s: Session) needs { Mac } {
+    tell("loopIn", s.timeline.loop_in)
+    emit("loopOut", s.timeline.loop_out, if s.timeline.selection_only { "selection" } else { "" })
+}
+
+priv fn save_clip(s: Session, last: i64) needs { Mac } {
+    if s.cursor < 0 { return }
+    let span = clip_range(s.timeline, Mac.get("time"), Mac.get("duration"), last)
+    if span is .Some(clip) {
+        emit("saveClip", clip.start, "${clip.end}")
+    } else if last > 0 {
+        note("Play part of the video first")
+    } else {
+        note("Mark a range with I and O")
+    }
+}
+
+test "save the last seconds from any playhead independently of marks" {
+    let t = Timeline { loop_in: 700, loop_out: 6200 }
+    assert clip_range(t, 0, 60000, 30000).is_none()
+    assert clip_range(t, 500, 0, 30000).is_none()
+    assert clip_range(t, 61000, 60000, 30000).get()? == Clip { start: 30000, end: 60000 }
+    assert clip_range(t, 4150, 60000, 30000).get()? == Clip { start: 0, end: 4150 }
+    assert clip_range(t, 9800, 60000, 0).get()? == Clip { start: 700, end: 6200 }
+}
+
+test "mark in and out without looping, refine either end and convert to a loop" {
+    let t = Timeline {}
+    assert clip_range(t, 6500, 9000, 0).is_none()
+    let _ = mark_clip(mut t, -1, 3123, 9000)
+    assert clip_range(t, 1000, 9000, 0).is_none()
+    assert clip_range(t, 4000, 9000, 0).get()? == Clip { start: 3123, end: 4000 }
+    let _ = mark_clip(mut t, 1, 6060, 9000)
+    let _ = mark_clip(mut t, -1, 4123, 9000)
+    let _ = mark_clip(mut t, 1, 1200, 9000)
+    assert loop_end(t) == -1 && t.loop_in == 4123 && t.loop_out == 6060
+    let _ = mark_loop(mut t, 7000)
+    assert loop_end(t) == 6060 && t.loop_in == 4123
+    let _ = mark_clip(mut t, -1, 7000, 9000)
+    assert t.loop_out == -1 && t.selection_only
+    let _ = mark_clip(mut t, 0, 7000, 9000)
+    assert t.loop_in == -1 && t.loop_out == -1 && !t.selection_only
+    let _ = mark_clip(mut t, 1, 3500, 9000)
+    assert t.loop_in == 0 && t.loop_out == 3500
+    assert clip_stamp(3600005) == "1:00:00.005"
+}

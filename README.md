@@ -168,13 +168,25 @@ It plays MP4, MOV, MKV, WebM and other common containers. All 21 combinations in
 
 Find also accepts a chapter title, a bookmark or a timestamp such as `42:18` or `1:02:03`. It searches the current subtitle track in the open file. It reads the subtitle text on your Mac and does not use speech recognition or a cloud service.
 
+## Review and share
+
+Press **⌘K** to search Ember’s commands. You can type words in any order or abbreviate them. Use **↑ / ↓** and **Return**, or click a result. **⌘,** opens the shortcut editor. Choose an action and press the new keys. Delete removes a binding and Esc cancels recording. The **Gestures & Jumps** tab sets click, double-click, pinch, scroll and jump distances. Turn double-click off to get an immediate single click.
+
+- **Save a clip.** Press **⌘S** to save up to the last 30 seconds. For a custom range, press **I** at the start and **O** at the end, then **⌘E**. An In mark alone uses the current position as the end. The gold selection keeps playing normally. Press **L** to loop it or **X** to clear it. You can also export an existing loop.
+- **Review dialogue.** Use **⌥← / ⌥→** to move between lines and **⌘Z** to return. **⌥L** loops a line. **⌘D** copies the current or just-finished line, including its translation when available. **⇧⌘D** copies the timestamped transcript from the loaded text subtitles, limited to a marked range if present. Both actions respect the two subtitle delays.
+- **Capture frames.** Use **⌥⌘S** to save the displayed frame at source resolution or **G** for numbered PNGs. Choose a folder on the first press. Further presses skip existing names. **Review → Change Frame Folder** chooses another location. Opening a new video clears the folder choice. **⌥⌘E** saves a timestamped contact sheet with up to 12 frames from the selection or the entire video.
+- **Crop embedded bars.** Press **C** on a bright, representative frame to detect matching black borders. Press it again to restore the original framing. The crop affects viewing only. PNGs keep the full picture and respect rotation.
+
+Clip export uses macOS passthrough on compatible local MP4, MOV and M4V files. The output is a new MOV containing the original media, without player zoom, custom rotation, external captions or speed changes. **A clip can retain hidden tracks and compressed frames outside the visible range.** Use a dedicated redaction tool to remove sensitive material.
+
 ## Controls
 
 | Action | Shortcut or gesture |
 | --- | --- |
 | Open video, open folder, close video | ⌘O, ⇧⌘O, ⌘W |
 | Play or pause, momentary 2× | Click the video or tap Space, hold Space during playback |
-| Jump ten seconds, start over | ← / →, 0 |
+| Jump 5, 10 or 60 seconds by default | ⇧← / ⇧→, ← / →, ⇧⌘← / ⇧⌘→ |
+| Start over | 0 |
 | Preview and fine scrub | Hover the timeline. Drag upward while scrubbing for smaller adjustments. ⌘Z undoes the last scrub. |
 | Volume, mute | ↑ / ↓, M |
 | Audio and subtitles, add subtitles | T, ⇧⌘S or drop an SRT, VTT, ASS or SSA file |
@@ -199,7 +211,9 @@ Move the pointer out of the window to hide the controls, even while paused. Move
 
 Under **View**, choose **Keep Controls Visible** to put the controls outside the picture in a standard window. Full screen and the floating window always use overlays. Choose **Show Milliseconds** for a finer time display. Time is relative to the movie. The display does not read camera timecode.
 
-**Playback → When Video Ends** offers Play Next, Stop, Repeat Video and Repeat Queue. Opening a single movie only queues that file. An active A–B loop takes priority. The queue lasts for the session. The playback policy sticks across launches.
+**Playback → When Video Ends** offers Play Next, Stop, Repeat Video and Repeat Queue. Opening a single movie queues just that file by default. An active A–B loop takes priority. The queue lasts for the session. The playback policy sticks across launches.
+
+To add neighboring videos without reloading the current movie, use **⇧⌘L** or enable **File → Automatically Queue Nearby Videos**. Automatic queuing stays off in Private Playback. Press **⌘L** to filter the queue by filename. For example, `03 trip` finds `Trip-03.mov`. Arrow keys highlight results, and Return or a click opens one.
 
 **Audio and Subtitles** lets you prefer a matching file over a saved track. The second track appears above the picture content in pale gold. It has independent 100 ms timing controls in its submenu. Swap places to change the primary language and search that transcript. Each track keeps its own delay when you swap. Two embedded tracks can be restored together. Ember does not remember the path of a manually added subtitle.
 
@@ -211,7 +225,7 @@ Under **View**, choose **Keep Controls Visible** to put the controls outside the
 
 ## What is saved
 
-Ember keeps up to 20 recent paths and up to 150 video records in local macOS preferences. Each record can hold a resume point, playback speed, audio and subtitle selections, subtitle timing and up to 250 bookmarks. Queue policy, time precision, control visibility and matching-subtitle preference are independent of file history. It skips resume during the first three seconds and the last 2.5 seconds. A search preview preserves the original resume point until you accept it.
+Ember keeps up to 20 recent paths and up to 150 video records in local macOS preferences. Each record can hold a resume point, playback speed, audio and subtitle selections, subtitle timing and up to 250 bookmarks. Custom shortcuts, gesture and jump settings, automatic folder queuing, queue policy, time precision, control visibility and matching-subtitle preference are independent of file history. It skips resume during the first three seconds and the last 2.5 seconds. A search preview preserves the original resume point until you accept it.
 
 Enable **Private Playback** before opening a video to skip Ember history reads and writes and hide Now Playing metadata. macOS and Finder manage their own histories. Clear Ember's saved records with **File → Open Recent → Clear History and Bookmarks**. Thumbnail caches live in memory.
 
@@ -240,12 +254,15 @@ For tests install Python 3 and a separate FFmpeg command-line tool with ffprobe,
 ```sh
 ./scripts/verify.sh
 ./scripts/verify.sh --full
+./tests/bench/commands.sh
 python3 tests/formats.py
 ./tests/verify-order.sh --all
 ./tests/verify-rates.sh
 ```
 
-The regular run includes Blood checks, unit tests, the macOS integration test, invalid input, timeline previews and two-track 4K playback. The full run adds muted AirPlay sheet checks, forced decoder recovery at open and seek, complete pre-render audio comparisons, a long-timeline exercise, transcript benchmarks and repeated fresh-process launches. For a quick rebuild, `./scripts/build.sh` produces the app alone.
+The regular run includes Blood checks, unit tests, macOS integration, a 4,000-file queue, shortcut changes, clip integrity, PNG capture, crop detection, invalid input, timeline previews and two-track 4K playback. The full run adds muted AirPlay sheet checks, forced decoder recovery at open and seek, complete pre-render audio comparisons, a long-timeline exercise, queue and transcript benchmarks and repeated fresh-process launches. For a quick rebuild, `./scripts/build.sh` produces the app alone.
+
+See the [0.3.0 timing report](benchmarks/0.3.0/README.md) for command search, queue filtering and transcript formatting.
 
 To compare builds, keep the previous test bundle in a separate directory before rebuilding. The following example uses ten rounds per file and reverses both file and build order in alternating rounds.
 

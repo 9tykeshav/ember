@@ -3,6 +3,10 @@
 #import "TrackChoice.h"
 #import "CaptionStyle.h"
 #import "EmberRoute.h"
+#import "EmberClip.h"
+#import "EmberStills.h"
+#import "EmberCrop.h"
+#import "EmberCommands.h"
 #import <AVKit/AVKit.h>
 #import "ReelMedia.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -34,7 +38,7 @@ static NSTextField *clockLabel(void) {
     f.font=[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
     return f;
 }
-@interface App : NSObject <NSApplicationDelegate,NSWindowDelegate,EmberHost,AVPictureInPictureControllerDelegate,AVPictureInPictureSampleBufferPlaybackDelegate,NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
+@interface App : NSObject <NSMenuItemValidation,NSApplicationDelegate,NSWindowDelegate,EmberHost,AVPictureInPictureControllerDelegate,AVPictureInPictureSampleBufferPlaybackDelegate,NSTableViewDataSource,NSTableViewDelegate,NSSearchFieldDelegate>
 @end
 
 @implementation App {
@@ -47,6 +51,13 @@ static NSTextField *clockLabel(void) {
     BOOL _keepControls,_fill;
     CGFloat _zoom;
     CGPoint _pan;
+    NSSize _crop;
+    NSUInteger _cropRequest,_folderRequest,_openRequest,_savingPNGs;
+    EmberClip *_clip;
+    EmberStills *_stills;
+    EmberCommands *_commands;
+    BOOL _quitAfterExport;
+    unsigned short _holdKey;
     AVPictureInPictureController *_pip;
     BOOL _startingPiP;
     EmberRoute *_route;
@@ -70,7 +81,7 @@ static NSTextField *clockLabel(void) {
     NSString *_panel;
     EmberGlass *_upNext;
     NSTextField *_nextTitle;
-    EmberButton *_retryButton;
+    EmberButton *_retryButton,*_queueFolder;
     BOOL _swiping;
     double _swipeOrigin;
     ReelMedia *_movie,*_preparing;
@@ -92,6 +103,9 @@ static NSTextField *clockLabel(void) {
     id _keyboard,_activity;
     #ifdef EMBER_TESTS
     unsigned _hiddenUpdates;
+    NSPasteboard *_testBoard;
+    NSURL *_testClipURL;
+    CFTimeInterval _resultsAt;
     #endif
 }
 
@@ -128,6 +142,11 @@ static NSTextField *clockLabel(void) {
     _keepControls=[_prefs boolForKey:@"keepControls"];
     EmberStart(self);
     Send(@"queueMode",_queueMode,nil);
+    Send(@"restoreFolder",[_prefs boolForKey:@"autoFolder"],nil);
+    for (NSInteger i=0;i<3;i++) {
+        NSString *value=[_prefs stringForKey:[NSString stringWithFormat:@"skip%ld",i]];
+        if (value) Send(@"skipSetting",i,value);
+    }
     if (_inputs.count) [self files:_inputs];
     _inputs=nil;
     measure("files queued");
@@ -144,6 +163,7 @@ static NSTextField *clockLabel(void) {
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     if (_fatal) return NSTerminateNow;
+    if (_clip || _savingPNGs) { _quitAfterExport=YES; return NSTerminateLater; }
     Tap(@"quit");
     return NSTerminateLater;
 }
@@ -261,6 +281,7 @@ static NSTextField *clockLabel(void) {
     // not reset its idle timer or reveal the benchmark controls.
     if (_testing) _window.ignoresMouseEvents=YES;
     else _stage.pointerInside=^(BOOL inside){ [weak pointerInside:inside]; };
+    _stage.clickAction=^(BOOL twice){ App *app=weak; if (app) [app->_commands runClick:twice]; };
     _stage.magnify=^(CGFloat amount){ App *app=weak; if (app) [app setZoom:app->_zoom*(1+amount)]; };
     _stage.pan=^BOOL(CGFloat dx,CGFloat dy) {
         App *app=weak;
@@ -350,6 +371,8 @@ static NSTextField *clockLabel(void) {
     [_stage addSubview:_sidebar];
     _stage.onLayout=^{ [weak layout]; };
     _keyboard=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskKeyUp handler:^NSEvent *(NSEvent *e){ return [weak key:e]?nil:e; }];
+    _commands.didChange=^{ [weak updateBindings]; };
+    [self updateBindings];
     [self home];
     if (!_testing) {
         if (!_preparing) [_window makeKeyAndOrderFront:nil];
@@ -384,25 +407,7 @@ static NSTextField *clockLabel(void) {
     _art.frame=_stage.bounds;
     _screen.frame=film;
     _screen.cornerRadius=inset?14:0;
-    _screen.masksToBounds=inset>0 || _zoom>1 || _fill;
-    if (_movie) {
-        CALayer *v=_movie.layer;
-        CGFloat fw=NSWidth(film),fh=NSHeight(film);
-        NSSize size=[self pictureSize];
-        CGFloat scale=_zoom;
-        if (_fill && size.width>0 && size.height>0) {
-            CGFloat aspect=(size.width*fh)/(size.height*fw);
-            scale*=MAX(aspect,1/aspect);
-        }
-        if (size.width>0 && size.height>0) {
-            CGFloat factor=scale*MIN(fw/size.width,fh/size.height);
-            CGFloat dx=MAX(0,(size.width*factor-fw)/2),dy=MAX(0,(size.height*factor-fh)/2);
-            _pan.x=MIN(dx,MAX(-dx,_pan.x)); _pan.y=MIN(dy,MAX(-dy,_pan.y));
-        }
-        v.position=CGPointMake(fw/2+_pan.x,fh/2+_pan.y);
-        v.bounds=CGRectMake(0,0,_angle%2?fh:fw,_angle%2?fw:fh);
-        [v setAffineTransform:CGAffineTransformScale(CGAffineTransformMakeRotation(_angle*M_PI_2),scale,scale)];
-    }
+    [self layoutVideo:film];
     [CATransaction commit];
     if (!_movie) {
         CGFloat x=round(w*.084),y=round(h*.485)-78;
@@ -498,7 +503,9 @@ static NSTextField *clockLabel(void) {
         _closePanel.frame=NSMakeRect(side-48,h-50,33,33);
         _search.frame=NSMakeRect(18,h-92,side-36,30);
         BOOL find=[_panel isEqual:@"find"];
-        _scroll.frame=NSMakeRect(8,find?74:14,side-16,h-(find?178:76));
+        CGFloat foot=find?74:(_queueFolder.hidden?14:60);
+        _scroll.frame=NSMakeRect(8,foot,side-16,h-foot-102);
+        _queueFolder.frame=NSMakeRect(15,14,side-30,34);
         _empty.frame=NSMakeRect(20,h/2-66,side-40,98);
         _footer.frame=NSMakeRect(16,15,side-32,18);
         _accept.frame=NSMakeRect(14,34,side-28,32);
@@ -575,7 +582,7 @@ static NSTextField *clockLabel(void) {
     _closePanel=[EmberButton action:@"escape" icon:@"xmark" help:@"Close and return (Esc)"];
     _search=[NSSearchField new];
     _search.placeholderString=@"Dialogue, chapter or 01:23";
-    _search.delegate=self; _search.focusRingType=NSFocusRingTypeNone;
+    _search.delegate=self; _search.sendsSearchStringImmediately=YES; _search.focusRingType=NSFocusRingTypeNone;
     _scroll=[NSScrollView new];
     _scroll.hasVerticalScroller=YES;_scroll.drawsBackground=NO; _scroll.autohidesScrollers=YES;
     _table=[ResultList new];
@@ -586,6 +593,7 @@ static NSTextField *clockLabel(void) {
     _table.intercellSpacing=NSMakeSize(0,4); _table.rowHeight=59;
     _table.style=NSTableViewStyleInset; _table.rowHeight=65;
     _table.dataSource=self; _table.delegate=self; _table.target=self;
+    _table.action=@selector(playRow:);
     _table.doubleAction=@selector(acceptRow:);
     _table.columnAutoresizingStyle=NSTableViewLastColumnOnlyAutoresizingStyle;
     _table.autoresizingMask=NSViewWidthSizable;
@@ -597,7 +605,10 @@ static NSTextField *clockLabel(void) {
     _footer.alignment=NSTextAlignmentCenter;
     _accept=[EmberButton action:@"accept" icon:nil help:@"Keep watching (Return)"];
     _accept.primary=YES;_accept.title=@"Watch from here  ↵";
-    for (NSView *v in @[_scroll,_search,_empty,_closePanel,_panelTitle,_footer,_accept]) [_sidebar addSubview:v];
+    _queueFolder=[EmberButton action:@"folderQueue" icon:nil help:@"Queue the videos beside this file"];
+    _queueFolder.title=@"Queue This Folder";
+    _queueFolder.soft=YES; _queueFolder.hidden=YES;
+    for (NSView *v in @[_scroll,_search,_empty,_closePanel,_panelTitle,_footer,_accept,_queueFolder]) [_sidebar addSubview:v];
 }
 - (void)updateFindHint {
     if (![_panel isEqual:@"find"]) return;
@@ -622,7 +633,12 @@ static NSTextField *clockLabel(void) {
     else if (!_gallery) _gallery=[[EmberThumb alloc] initWithURL:_file];
     _panelTitle.stringValue=find?@"Find a moment":[NSString stringWithFormat:@"Play queue  ·  %ld",(long)_queueSize];
     [self updateFindHint];
-    _search.hidden=!find;
+    _search.hidden=!name.length;
+    _queueFolder.hidden=![name isEqual:@"list"] || _queueSize!=1;
+    if (!find) {
+        _search.placeholderString=@"Filter by filename";
+        _search.toolTip=@"Type words from a filename in any order.";
+    }
     _search.stringValue=@"";
     _accept.hidden=YES;_footer.hidden=YES;
     _buttons[@"watch"].selected=!name.length;
@@ -630,18 +646,26 @@ static NSTextField *clockLabel(void) {
     _buttons[@"list"].selected=[name isEqual:@"list"];
     [_line exit];
     [self showControls]; [self layout];
-    if (find && _window.keyWindow) [_window makeFirstResponder:_search];
+    if (name.length && _window.keyWindow) [_window makeFirstResponder:_search];
     else [_window makeFirstResponder:_stage];
     [_scroll.contentView scrollToPoint:NSZeroPoint];
 }
 - (void)controlTextDidChange:(NSNotification *)n {
-    if (n.object==_search) Send(@"query",0,_search.stringValue);
+    if (n.object==_search) {
+        [_table deselectAll:nil];
+        Send(@"query",0,_search.stringValue);
+    }
 }
 - (BOOL)control:(NSControl *)c textView:(NSTextView *)v doCommandBySelector:(SEL)command {
     if (command==@selector(cancelOperation:)) { Tap(@"escape"); return YES; }
     if (command==@selector(insertNewline:)) {
+        if ([_panel isEqual:@"list"] && _table.selectedRow<0) {
+            // A fast Return can arrive before the newest query has painted.
+            Send(@"firstMatch",0,_search.stringValue);
+            return YES;
+        }
         if (_table.selectedRow<0 && _rows.count) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
-        if (_table.selectedRow>=0) Tap(@"accept");
+        [self acceptRow:nil];
         return YES;
     }
     if (command==@selector(moveDown:) || command==@selector(moveUp:)) {
@@ -654,6 +678,10 @@ static NSTextField *clockLabel(void) {
     }
     return NO;
 }
+- (void)filterQueue:(NSData *)indices cursor:(NSInteger)cursor {
+    if (![_panel isEqual:@"list"] || !_rows) return;
+    [self showResults:[_rows filteredBy:cursor<0?indices:nil] cursor:cursor];
+}
 - (void)showResults:(EmberResults *)results cursor:(NSInteger)cursor {
     [_table deselectAll:nil];
     _rows=results;
@@ -662,7 +690,16 @@ static NSTextField *clockLabel(void) {
     _empty.stringValue=_search.stringValue.length?@"No matches\nTry another word or time.":(_movie.imageSubtitles && !_subNames.count?
         @"Image subtitles can’t be searched. Add a text subtitle file to find dialogue.":
         @"Search by time, or add a subtitle file to find dialogue.");
-    if ([_panel isEqual:@"list"] && cursor>=0 && cursor<(NSInteger)_rows.count) [_table scrollRowToVisible:cursor];
+    if ([_panel isEqual:@"list"]) {
+        _panelTitle.stringValue=((NSInteger)_rows.count==_queueSize)
+            ? [NSString stringWithFormat:@"Play queue  ·  %ld",_queueSize]
+            : [NSString stringWithFormat:@"%lu of %ld videos",_rows.count,_queueSize];
+        _empty.stringValue=@"No matching videos";
+        if (_rows.count) [_table scrollRowToVisible:cursor>=0 && cursor<(NSInteger)_rows.count ? cursor : 0];
+#ifdef EMBER_TESTS
+        _resultsAt=CACurrentMediaTime();
+#endif
+    }
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _rows.count; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)r {
@@ -708,7 +745,7 @@ static NSTextField *clockLabel(void) {
             return [weak.identifier isEqual:token] && NSWidth(weak.visibleRect)>0;
         } completion:^(NSImage *image){ weak.image=image; }];
     }
-    if (_search.stringValue.length && !file) {
+    if (_search.stringValue.length) {
         NSMutableAttributedString *label=[cell.textField.attributedStringValue mutableCopy];
         NSRange match=[label.string rangeOfString:_search.stringValue options:NSCaseInsensitiveSearch];
         if (match.location!=NSNotFound) [label addAttribute:NSForegroundColorAttributeName value:Accent() range:match];
@@ -734,11 +771,24 @@ static NSTextField *clockLabel(void) {
     NSInteger i=_table.selectedRow;
     if (i<0 || i>=(NSInteger)_rows.count || _sidebar.hidden) return;
     NSArray *row=_rows[i]; NSInteger t=[row[1] integerValue];
-    if ([row[0] isEqual:@"fileRow"]) { Send(@"choose",t,nil); return; }
+    if ([row[0] isEqual:@"fileRow"]) return;
     Send(@"preview",MAX(0,t-([row[0] isEqual:@"lineRow"]?750:0)),nil);
     _accept.hidden=NO; _footer.hidden=NO;
 }
-- (void)acceptRow:(id)sender { if (_table.selectedRow>=0) Tap(@"accept"); }
+- (void)playRow:(id)sender {
+    if ([_panel isEqual:@"list"] && _table.clickedRow>=0) [self acceptRow:sender];
+}
+- (void)acceptRow:(id)sender {
+    NSInteger i=_table.selectedRow;
+    if (i<0 || i>=(NSInteger)_rows.count) return;
+    if ([_panel isEqual:@"list"]) {
+        NSInteger index=[_rows[i][1] integerValue];
+        if (index!=_index) { Send(@"choose",index,nil); return; }
+    }
+    Tap(@"accept");
+}
+
+#include "Review.inc"
 
 #pragma mark - Open, resume and sidecars
 
@@ -762,23 +812,42 @@ static NSTextField *clockLabel(void) {
     }];
 }
 - (void)files:(NSArray<NSURL *> *)urls {
+    for (NSURL *url in urls) {
+        if (!url.isFileURL || !url.hasDirectoryPath) continue;
+        NSUInteger request=++_openRequest;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            NSMutableArray *expanded=[NSMutableArray array];
+            NSError *error=nil;
+            for (NSURL *item in urls) {
+                if (!item.isFileURL) continue;
+                if (item.hasDirectoryPath) [expanded addObjectsFromArray:folderVideos(item,&error)];
+                else [expanded addObject:item];
+            }
+            dispatch_async(dispatch_get_main_queue(),^{
+                if (request!=self->_openRequest) return;
+                if (error && !expanded.count) [self toast:@"Couldn’t read this folder"];
+                else [self files:expanded];
+            });
+        });
+        return;
+    }
     NSMutableArray *movies=[NSMutableArray array];
     NSURL *sub=nil;
     for (NSURL *url in urls) {
         if (!url.isFileURL) continue;
-        if (has(SubTypes,url)) { sub=url; continue; }
-        if (url.hasDirectoryPath) {
-            NSArray *items=[NSFileManager.defaultManager contentsOfDirectoryAtURL:url includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
-            for (NSURL *item in [items sortedArrayUsingComparator:^NSComparisonResult(NSURL *a,NSURL *b){
-                return [a.lastPathComponent localizedStandardCompare:b.lastPathComponent];
-            }]) if (has(VideoTypes,item) && !item.hasDirectoryPath) [movies addObject:item];
-        } else [movies addObject:url];
+        if (has(SubTypes,url)) sub=url;
+        else [movies addObject:url];
     }
     if (!movies.count) {
         if (!_quiet) [_window makeKeyAndOrderFront:nil];
         if (sub && _movie.ready) [self subtitle:sub explicit:YES];
         else [self toast:sub?@"Open a video first":@"No videos found"];
         return;
+    }
+    ++_openRequest;
+    NSString *paths=movies.count>1?queuePaths(movies):nil;
+    if ([paths lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>16777216) {
+        [self toast:@"Too many videos for one queue"]; return;
     }
     _pendingSub=sub;
     if (!_movie && !_preparing) {
@@ -787,7 +856,8 @@ static NSTextField *clockLabel(void) {
         _preparing=[[ReelMedia alloc] initWithURL:_preparingURL];
     }
     Tap(@"reset");
-    for (NSURL *url in movies) Send(@"enqueue",0,url.path);
+    if (paths) Send(@"enqueueBatch",0,paths);
+    else Send(@"enqueue",0,[movies.firstObject path]);
     Tap(@"start");
 }
 #include "TrackMenu.inc"
@@ -812,6 +882,8 @@ static NSTextField *clockLabel(void) {
     EmberSetCaption(_secondCaption, @"", 0);
     _secondTrack=-1;
     _zoom=1; _fill=NO; _pan=CGPointZero;
+    _crop=NSZeroSize; _cropRequest++; _folderRequest++;
+    _stills=nil;
     _buttons[@"framing"].selected=NO;
     _buttons[@"loop"].selected=NO;
     _queueSize=0;
@@ -822,6 +894,7 @@ static NSTextField *clockLabel(void) {
 }
 - (void)home {
     BOOL wasWatching=_movie!=nil;
+    if (wasWatching) ++_openRequest;
     [self clearMovie];
     _stage.watching=NO;
     // Finder opens can go straight to the first frame without loading art.
@@ -859,7 +932,7 @@ static NSTextField *clockLabel(void) {
     _status.hidden=NO;
     _line.now=_line.duration=0;
     _elapsed.stringValue=_duration.stringValue=TimeLabel(0,_line.precise);
-    _line.anchor=_line.loopIn=_line.loopOut=-1;
+    _line.anchor=_line.loopIn=_line.loopOut=-1; _line.selectionOnly=NO;
     _line.marks=@[];
     _angle=0; _delay=0; _secondDelay=0;
     if (_preparing && [_preparingURL.path isEqual:path]) {
@@ -1143,14 +1216,15 @@ static NSTextField *clockLabel(void) {
     [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionCredits:[[NSAttributedString alloc] initWithString:@"A small, fast video player written in Blood.\nIncludes FFmpeg 8.1.4 (LGPL 2.1+) and dav1d 1.6.0.\nLicenses are inside the app, in Contents/Resources."]}];
 }
 - (void)menuItem:(NSMenu *)menu title:(NSString *)title event:(NSString *)event value:(NSInteger)v shortcut:(NSString *)shortcut checked:(BOOL)checked {
-    NSString *ch=[shortcut stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"@^"]];
+    NSString *ch=[shortcut stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"@^~"]];
     NSDictionary *arrows=@{@"←":@"\uF702",@"→":@"\uF703",@"↑":@"\uF700",@"↓":@"\uF701"};
     BOOL native=[event hasSuffix:@":"];
     NSMenuItem *item=[menu addItemWithTitle:title action:native?NSSelectorFromString(event):@selector(action:) keyEquivalent:arrows[ch]?:ch?:@""];
-    item.keyEquivalentModifierMask=([shortcut containsString:@"@"]?NSEventModifierFlagCommand:0)|([shortcut containsString:@"^"]?NSEventModifierFlagShift:0);
+    item.keyEquivalentModifierMask=([shortcut containsString:@"@"]?NSEventModifierFlagCommand:0)|([shortcut containsString:@"^"]?NSEventModifierFlagShift:0)|([shortcut containsString:@"~"]?NSEventModifierFlagOption:0);
     if (!native) {
         item.target=self; item.representedObject=event; item.tag=v;
         if ([event isEqual:@"private"]) _privateItem=item;
+        if ([event isEqual:@"reviewMenu"]) item.submenu=[[NSApp.mainMenu itemWithTitle:@"Review"].submenu copy];
     }
     if ([event isEqual:@"queuePolicy"]) {
         NSMenu *m=[[NSMenu alloc] initWithTitle:title];
@@ -1160,12 +1234,27 @@ static NSTextField *clockLabel(void) {
         item.submenu=m;
     }
     if (checked) item.state=NSControlStateValueOn;
+    if (_commands && !native) [_commands copyShortcutTo:item];
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)sender {
     if (sender.action!=@selector(action:)) return YES;
     NSString *key=sender.representedObject;
     if (_route) return NO;
     if (IS("retry")) return _movie.error!=nil && !_fatal;
+    if (IS("palette") || IS("bindings") || IS("intervals")) return YES;
+    if (IS("fit")) sender.state=_fill==(sender.tag!=0) && _zoom==1 && ![self cropped];
+    if (IS("swapTracks")) return _movie.ready && _secondTrack>=0;
+    if (IS("autoFolder")) { sender.state=[_prefs boolForKey:@"autoFolder"]; return YES; }
+    if (IS("folderQueue")) return _movie.ready && _queueSize==1;
+    if (IS("clipMark")) return _movie.ready && (sender.tag || _line.loopIn>=0);
+    if (IS("exportClip")) return _movie.ready && !_clip && !_window.attachedSheet &&
+        has(@"mp4 mov m4v",_file) && (sender.tag || _line.loopIn>=0);
+    if (IS("cancelClip")) return _clip!=nil;
+    if (IS("copyLine") || IS("copyTranscript") || IS("lineLoop") || IS("lineJump"))
+        return _movie.ready && _subNames.count;
+    if (IS("saveFrame") || IS("numberedFrame") || IS("contactSheet") || IS("resetFrameFolder"))
+        return _movie.ready && !_window.attachedSheet;
+    if (IS("smartCrop")) { sender.state=[self cropped]; return _movie.ready && !_pip; }
     if (IS("surround")) sender.state=_movie.surroundEnabled;
     if (IS("surround") || IS("soundShift")) return _movie.ready && _movie.audioIndex>=0;
     if (IS("airplay")) return _movie.ready && !_pip && has(@"mp4 mov m4v",_file);
@@ -1197,17 +1286,11 @@ static NSTextField *clockLabel(void) {
     _boosting=NO;
 }
 - (BOOL)key:(NSEvent *)e {
+    if ([_commands handleSheetKey:e]) return YES;
     if (e.window!=_window || _window.attachedSheet) return NO;
     if (e.type==NSEventTypeKeyUp) {
-        if (e.keyCode==49 && _hold) { [self releaseSpace:YES]; return YES; }
+        if (e.keyCode==_holdKey && _hold) { [self releaseSpace:YES]; return YES; }
         return NO;
-    }
-    if ((e.modifierFlags&NSEventModifierFlagCommand) && _movie && ![_window.firstResponder isKindOfClass:NSTextView.class]) {
-        BOOL shift=e.modifierFlags&NSEventModifierFlagShift;
-        NSString *key=e.charactersIgnoringModifiers;
-        if ([key isEqual:@"+"] || [key isEqual:@"="]) { Send(shift?@"zoom":@"adjustRate",shift?1:5,nil); return YES; }
-        if (shift && ([key isEqual:@"_"] || [key isEqual:@"-"])) { Send(@"zoom",-1,nil); return YES; }
-        if (shift && ([key isEqual:@")"] || [key isEqual:@"0"])) { Send(@"zoom",0,nil); return YES; }
     }
     if (e.keyCode==53 && _swiping) { [_stage resetGesture]; [self swipe:0 end:YES cancel:YES]; return YES; }
     if (e.keyCode==53) { Tap(@"escape"); return YES; }
@@ -1219,20 +1302,20 @@ static NSTextField *clockLabel(void) {
             }
             return NO;
         }
-    } else if (!(e.modifierFlags&(NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption))) {
-        if (e.keyCode==49) {
-            if (!e.isARepeat && !_hold) {
-                _hold=[NSTimer scheduledTimerWithTimeInterval:.32 repeats:NO block:^(NSTimer *t){
-                    if (self->_movie.playing) { self->_boosting=YES; Tap(@"boost"); }
-                }];
-            }
-            return YES;
-        }
-        if (!_sidebar.hidden && (e.keyCode==36 || e.keyCode==76)) { Tap(@"accept");return YES; }
-        if (e.keyCode==123 || e.keyCode==124) { Tap(e.keyCode==123?@"back":@"forward");return YES; }
-        if (e.keyCode==125 || e.keyCode==126) { Tap(e.keyCode==125?@"quieter":@"louder");return YES; }
+        return NO;
     }
-    return NO;
+    if (!_sidebar.hidden && (e.keyCode==36 || e.keyCode==76)) { [self acceptRow:nil]; return YES; }
+    NSMenuItem *item=[_commands itemForEvent:e];
+    if (!item || ![self validateMenuItem:item]) return NO;
+    if ([item.representedObject isEqual:@"toggle"]) {
+        if (!e.isARepeat && !_hold) {
+            _holdKey=e.keyCode;
+            _hold=[NSTimer scheduledTimerWithTimeInterval:.32 repeats:NO block:^(NSTimer *t){
+                if (self->_movie.playing) { self->_boosting=YES; Tap(@"boost"); }
+            }];
+        }
+    } else [self action:item];
+    return YES;
 }
 - (void)present:(NSMenu *)menu button:(NSView *)view {
     _hoverMenu=YES;
@@ -1353,7 +1436,9 @@ static NSTextField *clockLabel(void) {
     [a beginSheetModalForWindow:_window completionHandler:nil];
 }
 
+#include "Crop.inc"
 #include "Presentation.inc"
+#include "Stills.inc"
 
 #pragma mark - Apply Blood commands
 - (void)execute:(NSString *)key value:(int64_t)v text:(NSString *)text {
@@ -1362,7 +1447,10 @@ static NSTextField *clockLabel(void) {
         EmberButton *b=[EmberButton action:parts[0] icon:parts[1] help:parts[2]];
         _buttons[parts[0]]=b;
         if (IS("top")) [_top addObject:b];
-    } else if (IS("show")) [self buildWindow];
+    } else if (IS("show")) {
+        _commands=[[EmberCommands alloc] initWithMenu:NSApp.mainMenu defaults:_prefs];
+        [self buildWindow];
+    }
     else if (IS("menu")) _current=[self addMenu:text];
     else if (IS("item") || IS("choice")) {
         NSArray *parts=[text componentsSeparatedByString:@"|"];
@@ -1425,11 +1513,22 @@ static NSTextField *clockLabel(void) {
     } else if (IS("font")) {
         _captionScale=MAX(-12,MIN(20,_captionScale+v)); [self layout];
     } else if (IS("anchor")) { _line.anchor=v/1000.; _line.needsDisplay=YES; }
-    else if (IS("loopIn")) { _buttons[@"loop"].selected=v>=0; _line.loopIn=v/1000.; _line.needsDisplay=YES; }
-    else if (IS("loopOut")) { _line.loopOut=v/1000.; _line.needsDisplay=YES; [self refresh:nil]; if (!_hidden) [self showControls]; }
+    else if (IS("loopIn")) { _line.loopIn=v/1000.; _line.needsDisplay=YES; }
+    else if (IS("loopOut")) {
+        _line.selectionOnly=[text isEqual:@"selection"];
+        _buttons[@"loop"].selected=_line.loopIn>=0 && !_line.selectionOnly;
+        _line.loopOut=v/1000.;
+        _line.needsDisplay=YES;
+        [self refresh:nil];
+        if (!_hidden) [self showControls];
+    }
     else if (IS("save")) [self store:v bookmark:nil];
     else if (IS("storeMark")) [self store:v bookmark:text];
     else if (IS("panel")) [self panel:text];
+    else if (IS("palette") || IS("bindings") || IS("intervals")) {
+        [_commands showIn:_window page:IS("palette")?0:(IS("bindings")?1:2)];
+    }
+    else if (IS("skipSeconds")) [self skipIndex:v seconds:text.integerValue];
     else if (IS("tracks")) [self tracks];
     else if (IS("audio") && v>=0 && v<(NSInteger)_movie.audioTracks.count) { _movie.audioIndex=v; [self toast:_movie.audioTracks[v]]; }
     else if (IS("offset")) { _delay=v; [self refresh:nil]; }
@@ -1453,14 +1552,27 @@ static NSTextField *clockLabel(void) {
         else if (_movie) [self showControls];
     } else if (IS("rotate")) { _angle=(_angle+1)%4; [self updateWindowRefitting:YES]; [self layout]; }
     else if (IS("snapshot")) [self snapshot];
+    else if (IS("stills")) [self stills:v plan:text];
+    else if (IS("copyText")) [self copyText:text transcript:v!=0];
+    else if (IS("saveClip")) [self saveClipFrom:v to:text.longLongValue];
+    else if (IS("cancelClip")) [_clip cancel];
     else if (IS("airplay")) [self routeVideo];
     else if (IS("pip")) [self pictureInPicture];
     else if (IS("float")) [self mini];
     else if (IS("watch")) { if (!_sidebar.hidden) Tap(@"escape"); else [self showControls]; }
-    else if (IS("queueSize")) { _queueSize=v; [self layout]; }
+    else if (IS("scanFolder")) [self scanFolder:v];
+    else if (IS("autoFolder")) [_prefs setBool:v forKey:@"autoFolder"];
+    else if (IS("queueIndex")) _index=v;
+    else if (IS("queueSize")) {
+        _queueSize=v;
+        _queueFolder.hidden=![_panel isEqual:@"list"] || v!=1;
+        if ([_panel isEqual:@"list"]) _panelTitle.stringValue=[NSString stringWithFormat:@"Play queue  ·  %ld",_queueSize];
+        [self layout];
+    }
     else if (IS("queueMode")) { _queueMode=v; [_prefs setInteger:v forKey:@"queueMode"]; [self refresh:nil]; }
     else if (IS("framing")) [self framingMenu];
-    else if (IS("fit")) { _pan=CGPointZero; _fill=v!=0; [self setZoom:1]; }
+    else if (IS("smartCrop")) [self smartCrop];
+    else if (IS("fit")) { [self resetCrop]; _pan=CGPointZero; _fill=v!=0; [self setZoom:1]; }
     else if (IS("zoom")) { if (!v) _fill=NO; [self setZoom:v?_zoom*pow(1.2,v):1]; }
     else if (IS("chapter")) [self moveChapter:v];
     else if (IS("preferSidecar")) [_prefs setBool:![_prefs boolForKey:@"preferSidecar"] forKey:@"preferSidecar"];

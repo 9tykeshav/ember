@@ -11,6 +11,8 @@ priv struct Timeline {
     origin: Option<Anchor> = .None
     loop_in: i64 = -1
     loop_out: i64 = -1
+    // A marked clip shares the A–B endpoints without changing playback.
+    selection_only: bool = false
     replay_until: i64 = -1
 }
 
@@ -26,6 +28,10 @@ priv fn finish(mut t: Timeline) {
 }
 
 priv fn mark_loop(mut t: Timeline, ms: i64) -> str {
+    if t.selection_only {
+        t.selection_only = false
+        if t.loop_out >= 0 { return "Loop · ${timecode(t.loop_in)} – ${timecode(t.loop_out)}" }
+    }
     if t.loop_out >= 0 {
         t.loop_in = -1
         t.loop_out = -1
@@ -37,6 +43,10 @@ priv fn mark_loop(mut t: Timeline, ms: i64) -> str {
     }
     t.loop_out = ms
     "Loop · ${timecode(t.loop_in)} – ${timecode(ms)}"
+}
+
+priv fn loop_end(t: Timeline) -> i64 {
+    if t.selection_only { -1 } else { t.loop_out }
 }
 
 priv fn adjusted(ms: i64, delta: i64, duration: i64) -> i64 {

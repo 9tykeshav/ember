@@ -132,6 +132,7 @@
 }
 
 - (void)beginTests {
+    if (getenv("EMBER_REVIEW")) { [self testReview]; return; }
     if (getenv("EMBER_LONG")) { [self testLongTimeline]; return; }
     NSSize homeSize=_window.frame.size;
     __block NSInteger step=0;
@@ -193,7 +194,19 @@
                     !app->_fill || app->_zoom<1.1 || !app->_line.precise || !app->_keepControls) return;
                 if (NSIntersectsRect(app->_secondCaption.frame,app->_caption.frame) ||
                     NSIntersectsRect(app->_line.frame,app->_screen.frame)) exit(1);
+                Tap(@"copyLine"); step=60; since=CACurrentMediaTime(); return;
+            case 60: {
+                NSString *text=[[app textPasteboard] stringForType:NSPasteboardTypeString];
+                if (![text containsString:@"suitcase"] || ![text containsString:@"maleta"]) return;
+                Tap(@"copyTranscript"); step=61; since=CACurrentMediaTime(); return;
+            }
+            case 61: {
+                NSString *text=[[app textPasteboard] stringForType:NSPasteboardTypeString];
+                if (![text containsString:@"sunrise"] || ![text containsString:@"maleta"] || ![text containsString:@"[00:"]) return;
+                [app->_testBoard releaseGlobally]; app->_testBoard=nil;
+                NSLog(@"PASS copy current line and timestamped bilingual transcript on isolated pasteboard");
                 Send(@"secondDelay",2000,nil); step=37; since=CACurrentMediaTime(); return;
+            }
             case 37:
                 if (app->_secondDelay!=2000 || app->_caption.hidden || [app->_secondCaption.stringValue containsString:@"maleta"]) return;
                 Tap(@"swapTracks"); step=38; since=CACurrentMediaTime(); return;
@@ -232,7 +245,15 @@
                 Tap(@"list");break;
             case 12:
                 if (app->_rows.count!=3) return;
-                Send(@"choose",1,nil);break;
+                app->_search.stringValue=@"mp4 ORBIT";
+                [app controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:app->_search]];
+                step=62; since=CACurrentMediaTime(); return;
+            case 62:
+                if (app->_rows.count!=1 || [app->_rows[0][1] integerValue]!=1) return;
+                [app control:app->_search textView:[NSTextView new] doCommandBySelector:@selector(moveDown:)];
+                if (app->_index!=0 || app->_table.selectedRow!=0) exit(1);
+                [app control:app->_search textView:[NSTextView new] doCommandBySelector:@selector(insertNewline:)];
+                step=13; since=CACurrentMediaTime(); return;
             case 13:
                 if (![app->_file.pathExtension isEqual:@"mp4"] || !m.playing || m.time<.1 || !m.subtitleTracks.count) return;
                 if (app->_queueSize!=3 || app->_index!=1) return;
@@ -460,3 +481,5 @@
         [NSApp terminate:nil];
     }];
 }
+
+#include "ReviewTest.inc"

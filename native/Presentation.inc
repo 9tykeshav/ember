@@ -3,6 +3,8 @@
 - (NSSize)pictureSize {
     NSSize size=_movie.size; // Already corrected for non-square pixels.
     if (!(size.width>0 && size.height>0) || !isfinite(size.width) || !isfinite(size.height)) return NSZeroSize;
+    size.width*=1-_crop.width;
+    size.height*=1-_crop.height;
     return _angle%2 ? NSMakeSize(size.height,size.width) : size;
 }
 
@@ -74,13 +76,14 @@
 - (void)setZoom:(CGFloat)scale {
     if (!_movie || !isfinite(scale)) return;
     _zoom=MAX(1,MIN(4,scale));
-    _buttons[@"framing"].selected=_fill || _zoom>1;
+    _buttons[@"framing"].selected=_fill || _zoom>1 || [self cropped];
     [self layout];
 }
 - (void)framingMenu {
     NSMenu *menu=[NSMenu new];
-    [self menuItem:menu title:@"Fit to Window" event:@"fit" value:0 shortcut:@"" checked:!_fill && _zoom==1];
+    [self menuItem:menu title:@"Fit to Window" event:@"fit" value:0 shortcut:@"" checked:!_fill && _zoom==1 && ![self cropped]];
     [self menuItem:menu title:@"Fill Window" event:@"fit" value:1 shortcut:@"" checked:_fill && _zoom==1];
+    [self menuItem:menu title:@"Smart Crop Black Bars" event:@"smartCrop" value:0 shortcut:@"" checked:[self cropped]];
     [menu addItem:NSMenuItem.separatorItem];
     [self menuItem:menu title:@"Zoom In" event:@"zoom" value:1 shortcut:@"" checked:NO];
     [self menuItem:menu title:@"Zoom Out" event:@"zoom" value:-1 shortcut:@"" checked:NO];

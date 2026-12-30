@@ -2,7 +2,7 @@
 #import "ember.h"
 
 @implementation EmberResults {
-    NSData *_index, *_text;
+    NSData *_index, *_text, *_filter;
 }
 - (instancetype)initWithIndex:(const int64_t *)index count:(size_t)n text:(const uint8_t *)bytes length:(size_t)length {
     if (!(self=[super init])) return nil;
@@ -10,9 +10,24 @@
     _text=[NSData dataWithBytes:bytes length:length];
     return self;
 }
-- (NSUInteger)count { return _index.length / (4*sizeof(int64_t)); }
+// Each query references the same immutable filename snapshot. Row IDs
+// always refer to the original queue, even after consecutive filters.
+- (EmberResults *)filteredBy:(NSData *)indices {
+    EmberResults *rows=[EmberResults new];
+    rows->_index=_index;
+    rows->_text=_text;
+    rows->_filter=indices;
+    return rows;
+}
+- (NSUInteger)count { return _filter ? _filter.length/sizeof(uint64_t) : _index.length/(4*sizeof(int64_t)); }
 - (NSArray *)objectAtIndexedSubscript:(NSUInteger)row {
     if (row>=self.count) return nil;
+    if (_filter) {
+        uint64_t original;
+        [_filter getBytes:&original range:NSMakeRange(row*sizeof(original),sizeof(original))];
+        if (original>=_index.length/(4*sizeof(int64_t))) return nil;
+        row=original;
+    }
     int64_t entry[4];
     [_index getBytes:entry range:NSMakeRange(row*sizeof(entry),sizeof(entry))];
     uint64_t kind=entry[0], offset=entry[2], length=entry[3];
@@ -27,6 +42,7 @@
 // on the main thread. Coalesce drag updates and discard stale decoder callbacks.
 static id<EmberHost> host;
 static NSMutableArray *inbox;
+static NSSet *scopedEvents,*coalescedEvents;
 static dispatch_semaphore_t wake;
 static unsigned generation;
 static BOOL terminating;
@@ -34,9 +50,9 @@ static void enqueue(NSString *key,int64_t value,id text) {
     NSCAssert(NSThread.isMainThread,@"UI events must be delivered on main");
     if (terminating) return;
     if ([key isEqual:@"quit"]) terminating=YES;
-    BOOL scoped = [@[@"tick",@"quietTick",@"ready",@"end",@"cues",@"embedded",@"mark",@"sidecarName",@"external",@"restoreDelay",@"restoreTrack",@"restoreRate",@"restoreSecond",@"restoreSecondDelay"] containsObject:key];
+    BOOL scoped = [scopedEvents containsObject:key];
     NSArray *e=@[key,@(value),text ?: @"",@(scoped ? generation : 0)];
-    if ([@[@"tick",@"quietTick",@"scrub",@"query",@"volume"] containsObject:key] && [inbox.lastObject[0] isEqual:key]) {
+    if ([coalescedEvents containsObject:key] && [inbox.lastObject[0] isEqual:key]) {
         inbox[inbox.count-1]=e;
     } else {
         [inbox addObject:e];
@@ -71,6 +87,7 @@ static void deliver(BOOL readNext) {
         for (NSArray *c in commands) {
             if ([c[0] isEqual:@"open"] || [c[0] isEqual:@"home"]) generation++;
             if ([c[0] isEqual:@"results"]) [host showResults:c[2] cursor:[c[1] integerValue]];
+            else if ([c[0] isEqual:@"queueFilter"]) [host filterQueue:c[2] cursor:[c[1] integerValue]];
             else [host execute:c[0] value:[c[1] longLongValue] text:c[2]];
         }
         // An applied command may have queued the next event. Pick it up on
@@ -89,15 +106,17 @@ uint64_t ember_next(void) {
             dispatch_sync(dispatch_get_main_queue(),^{ takeEvent(); });
         }
         id data=event[2];
-        payload=[data isKindOfClass:NSData.class] ? data : [data dataUsingEncoding:NSUTF8StringEncoding];
+        if ([data length]) payload=[data isKindOfClass:NSData.class] ? data : [data dataUsingEncoding:NSUTF8StringEncoding];
         return payload.length;
     }
 }
 uint64_t ember_kind(uint8_t *buf,size_t size) {
     @autoreleasepool {
-        NSData *d=[event[0] dataUsingEncoding:NSUTF8StringEncoding];
-        [d getBytes:buf length:MIN(d.length,size)];
-        return MIN(d.length,size);
+        NSString *key=event[0];
+        NSUInteger n=0;
+        [key getBytes:buf maxLength:size usedLength:&n encoding:NSUTF8StringEncoding options:0
+                range:NSMakeRange(0,key.length) remainingRange:NULL];
+        return n;
     }
 }
 void ember_read(uint8_t *buf,size_t n) { [payload getBytes:buf length:MIN(n,payload.length)]; }
@@ -121,10 +140,20 @@ void ember_results(const int64_t *index,size_t n,const uint8_t *text,size_t leng
     }
 }
 
+void ember_filter_queue(const uint64_t *hits,size_t n,int64_t cursor) {
+    if (n>SIZE_MAX/sizeof(*hits)) return;
+    @autoreleasepool {
+        NSData *ids=[NSData dataWithBytes:hits length:n*sizeof(*hits)];
+        [commands addObject:@[@"queueFilter",@(cursor),ids]];
+    }
+}
+
 void EmberStart(id<EmberHost> controller) {
     host=controller;
     wake=dispatch_semaphore_create(0);
     inbox=[NSMutableArray array];
+    scopedEvents=[NSSet setWithArray:@[@"tick",@"quietTick",@"folderResults",@"query",@"firstMatch",@"ready",@"end",@"cues",@"embedded",@"mark",@"sidecarName",@"external",@"restoreDelay",@"restoreTrack",@"restoreRate",@"restoreSecond",@"restoreSecondDelay"]];
+    coalescedEvents=[NSSet setWithArray:@[@"tick",@"quietTick",@"scrub",@"query",@"volume"]];
     commands=[NSMutableArray array];
     [NSThread detachNewThreadWithBlock:^{
         @autoreleasepool {
