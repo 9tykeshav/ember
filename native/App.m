@@ -20,6 +20,9 @@ void measure(const char *label) {
 #define IS(s) [key isEqual:@s]
 static NSString * const VideoTypes = @"mp4 mov m4v mkv webm avi mpg mpeg mts m2ts ts wmv flv ogv 3gp";
 static NSString * const SubTypes = @"srt vtt ass ssa";
+static const NSSize HomeMinimum = {620,365};
+static const NSSize PlayerMinimum = {280,180};
+static const CGFloat PlayerInset=12, PlayerHeader=52, PlayerFooter=88;
 static BOOL has(NSString *extensions,NSURL *url) {
     return [[extensions componentsSeparatedByString:@" "] containsObject:url.pathExtension.lowercaseString];
 }
@@ -51,7 +54,8 @@ static NSTextField *clockLabel(void) {
     NSTextField *_brand,*_hint,*_filename,*_elapsed,*_duration,*_status,*_caption,*_toast,*_panelTitle,*_empty,*_footer,*_badge;
     EmberButton *_open,*_folder,*_recent,*_privacy,*_closePanel,*_backHome,*_accept;
     NSMutableDictionary<NSString *,EmberButton *> *_buttons;
-    NSMutableArray *_controls,*_welcome,*_top;
+    PlayerControls *_controls;
+    NSMutableArray *_welcome,*_top;
     Shade *_header,*_shade;
     TimelineView *_line;
     EmberThumb *_gallery;
@@ -74,11 +78,13 @@ static NSTextField *clockLabel(void) {
     NSArray<NSURL *> *_inputs;
     NSURL *_file,*_pendingSub;
     NSTimer *_tick,*_progress,*_hideTimer,*_toastTimer,*_hold;
-    BOOL _hidden,_private,_mini,_boosting,_fatal,_testing,_quiet,_hoverMenu,_captionRefresh;
+    BOOL _hidden,_pointerOutside,_private,_mini,_boosting,_fatal,_testing,_quiet,_hoverMenu,_captionRefresh;
     BOOL _mediaKeysReady,_nowPlayingPending;
     NSInteger _baseRate;
     NSInteger _selectedTrack,_index,_angle,_captionScale;
     NSRect _preMini;
+    NSSize _homeSize, _prePanelSize, _resizeStart;
+    BOOL _needsFit;
     NSUserDefaults *_prefs;
     NSMenuItem *_privateItem;
     NSMenu *_current;
@@ -116,7 +122,7 @@ static NSTextField *clockLabel(void) {
     #endif
     _prefs=_testing?[[NSUserDefaults alloc] initWithSuiteName:[NSString stringWithFormat:@"dev.ember.test.%d",getpid()]]:NSUserDefaults.standardUserDefaults;
     _buttons=[NSMutableDictionary dictionary];
-    _controls=[NSMutableArray array]; _welcome=[NSMutableArray array]; _top=[NSMutableArray array];
+    _welcome=[NSMutableArray array]; _top=[NSMutableArray array];
     _subNames=[NSMutableArray array];
     _queueMode=[_prefs integerForKey:@"queueMode"];
     _keepControls=[_prefs boolForKey:@"keepControls"];
@@ -145,10 +151,20 @@ static NSTextField *clockLabel(void) {
 - (void)windowWillClose:(NSNotification *)n {
     if (_movie) Tap(@"home");
 }
-- (void)windowDidResignKey:(NSNotification *)n { [self releaseSpace:NO]; }
+- (void)windowDidResignKey:(NSNotification *)n {
+    [self releaseSpace:NO];
+    // Switching apps can interrupt tracking before the exit reaches Stage.
+    if (_stage.pointerInside) _stage.pointerInside(NO);
+}
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    [_stage trackPointerAt:_window.mouseLocationOutsideOfEventStream];
+}
 - (void)windowDidResize:(NSNotification *)n { [self layout]; }
-- (void)windowDidExitFullScreen:(NSNotification *)n { [self showControls]; }
-- (void)windowDidEnterFullScreen:(NSNotification *)n { [self showControls]; }
+- (void)windowDidExitFullScreen:(NSNotification *)n {
+    [self updateWindowRefitting:NO];
+    [self showControls]; [self layout];
+}
+- (void)windowDidEnterFullScreen:(NSNotification *)n { [self showControls]; [self layout]; }
 - (void)setTraffic:(BOOL)visible {
     for (int k=0;k<3;k++) [_window standardWindowButton:k].hidden=!visible;
 }
@@ -185,8 +201,8 @@ static NSTextField *clockLabel(void) {
 - (void)buildPlayerGlass {
     _tabs=[[EmberGlass alloc] initWithRadius:17];
     _rail=[[EmberGlass alloc] initWithRadius:20];
-    [self add:_tabs group:_controls];
-    [self add:_rail group:_controls];
+    [_controls addSubview:_tabs];
+    [_controls addSubview:_rail];
     NSArray *titles=@[@"Watch",@"Find",@"Queue"];
     int i=0;
     for (NSString *key in @[@"watch",@"find",@"list"]) {
@@ -204,7 +220,7 @@ static NSTextField *clockLabel(void) {
         b.frame=NSMakeRect(3,4+36*i++,34,34);
         [_rail.interior addSubview:b];
     }
-    for (EmberButton *b in _buttons.allValues) if (!b.superview) [self add:b group:_controls];
+    for (EmberButton *b in _buttons.allValues) if (!b.superview) [_controls addSubview:b];
     _buttons[@"watch"].selected=YES;
     _buttons[@"toggle"].rounding=23;
     for (NSString *key in @[@"back",@"forward",@"prev",@"next",@"tracks",@"pip",@"options",@"mute",@"full"])
@@ -214,7 +230,7 @@ static NSTextField *clockLabel(void) {
 - (void)buildWindow {
     measure("buildWindow");
     NSRect screen=NSScreen.mainScreen.visibleFrame;
-    CGFloat width=floor(MAX(620,MIN(996,MIN(screen.size.width*.82,(screen.size.height-185)*16/9+24))));
+    CGFloat width=floor(MAX(HomeMinimum.width,MIN(996,MIN(screen.size.width*.82,(screen.size.height-185)*16/9+24))));
     CGFloat height=round((width-24)*9/16+140);
     _window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable|NSWindowStyleMaskFullSizeContentView
@@ -226,7 +242,8 @@ static NSTextField *clockLabel(void) {
     _window.titlebarSeparatorStyle=NSTitlebarSeparatorStyleNone;
     _window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _window.backgroundColor=NSColor.blackColor;
-    _window.minSize=NSMakeSize(620,365);
+    _homeSize=_window.frame.size;
+    _window.minSize=HomeMinimum;
     _window.acceptsMouseMovedEvents=YES;
     _window.tabbingMode=NSWindowTabbingModeDisallowed;
     _window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;
@@ -242,8 +259,8 @@ static NSTextField *clockLabel(void) {
     _stage.files=^(NSArray *urls){ [weak files:urls]; };
     // A user moving the pointer while a noninteractive test runs must
     // not reset its idle timer or reveal the benchmark controls.
-    if (!_testing) _stage.activity=^{ [weak showControls]; };
     if (_testing) _window.ignoresMouseEvents=YES;
+    else _stage.pointerInside=^(BOOL inside){ [weak pointerInside:inside]; };
     _stage.magnify=^(CGFloat amount){ App *app=weak; if (app) [app setZoom:app->_zoom*(1+amount)]; };
     _stage.pan=^BOOL(CGFloat dx,CGFloat dy) {
         App *app=weak;
@@ -261,6 +278,10 @@ static NSTextField *clockLabel(void) {
     _screen.cornerCurve=kCACornerCurveContinuous;
     [_stage.layer addSublayer:_screen];
     _screen.hidden=YES;
+    _controls=[[PlayerControls alloc] initWithFrame:_stage.bounds];
+    _controls.wantsLayer=YES;
+    _controls.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+    [_stage addSubview:_controls];
     _zoom=1;
     _secondTrack=-1;
     _header=[Shade new]; _header.top=YES;
@@ -279,7 +300,7 @@ static NSTextField *clockLabel(void) {
     _volume.continuous=YES;
     _volume.accessibilityLabel=@"Volume";
     _volume.trackFillColor=NSColor.whiteColor;
-    for (NSView *v in @[_header,_shade,_filename,_backHome,_elapsed,_duration,_volume,_line,_badge]) [self add:v group:_controls];
+    for (NSView *v in @[_header,_shade,_filename,_backHome,_elapsed,_duration,_volume,_line,_badge]) [_controls addSubview:v];
     [self buildPlayerGlass];
     [_buttons[@"toggle"] icon:@"play.fill" size:26];
     [_buttons[@"back"] icon:@"gobackward.10" size:20];
@@ -353,10 +374,11 @@ static NSTextField *clockLabel(void) {
     CGFloat w=NSWidth(_stage.bounds),h=NSHeight(_stage.bounds);
     CGFloat side=_sidebar.hidden?0:MIN(340,floor(w*.39)),vw=w-side;
     BOOL visible=_movie && !_hidden;
-    BOOL immersive=(_window.styleMask&NSWindowStyleMaskFullScreen) || _mini || h<345;
+    BOOL immersive=(_window.styleMask&NSWindowStyleMaskFullScreen) || _mini;
+    // Auto-hiding controls must not change the shape of the picture.
+    BOOL overlay=immersive || !_keepControls;
     BOOL compact=vw<610;
-    CGFloat header=immersive?0:52, footer=immersive?0:88, inset=immersive?0:12;
-    if (!visible) header=footer=inset=0;
+    CGFloat header=overlay?0:PlayerHeader, footer=overlay?0:PlayerFooter, inset=overlay?0:PlayerInset;
     NSRect film=NSMakeRect(inset,header,MAX(1,vw-inset*2),MAX(1,h-header-footer));
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     _art.frame=_stage.bounds;
@@ -366,8 +388,7 @@ static NSTextField *clockLabel(void) {
     if (_movie) {
         CALayer *v=_movie.layer;
         CGFloat fw=NSWidth(film),fh=NSHeight(film);
-        CGSize size=_movie.size;
-        if (_angle%2) size=CGSizeMake(size.height,size.width);
+        NSSize size=[self pictureSize];
         CGFloat scale=_zoom;
         if (_fill && size.width>0 && size.height>0) {
             CGFloat aspect=(size.width*fh)/(size.height*fw);
@@ -397,13 +418,14 @@ static NSTextField *clockLabel(void) {
         _privateGlass.frame=NSMakeRect(w-54,14,36,36);
         _privacy.frame=NSMakeRect(0,0,36,36);
     }
-    _header.hidden=_shade.hidden=!immersive || !visible;
+    _header.hidden=_shade.hidden=!overlay;
     _header.frame=NSMakeRect(0,0,vw,86);
     _shade.frame=NSMakeRect(0,h-132,vw,132);
     _backHome.frame=NSMakeRect(82,8,30,34);
-    CGFloat segWidth=compact?38:77;
+    BOOL narrow=vw<390;
+    CGFloat segWidth=narrow?32:(compact?38:77);
     CGFloat tabWidth=segWidth*3+8;
-    CGFloat tabLeft=round((vw-tabWidth)/2);
+    CGFloat tabLeft=MAX(116,round((vw-tabWidth)/2));
     _tabs.frame=NSMakeRect(tabLeft,9,tabWidth,34);
     int slot=0;
     for (NSString *key in @[@"watch",@"find",@"list"]) {
@@ -413,13 +435,15 @@ static NSTextField *clockLabel(void) {
         button.frame=NSMakeRect(4+slot++*segWidth,3,segWidth,28);
     }
     _filename.frame=NSMakeRect(115,17,MAX(0,tabLeft-130),20);
-    _filename.hidden=!visible || tabLeft<194 || _private;
+    _filename.hidden=tabLeft<194 || _private;
     _badge.frame=NSMakeRect(114,18,55,18);
-    _badge.hidden=!visible || !_private || tabLeft<174;
+    _badge.hidden=!_private || tabLeft<174;
     _buttons[@"options"].frame=NSMakeRect(vw-51,8,36,36);
     _buttons[@"pip"].frame=NSMakeRect(vw-89,8,36,36);
-    _buttons[@"full"].frame=NSMakeRect(vw-127,8,36,36);
-    _rail.hidden=!visible || immersive || vw<520 || NSHeight(film)<205 || !_sidebar.hidden;
+    _buttons[@"pip"].hidden=narrow;
+    _buttons[@"full"].hidden=vw<316;
+    _buttons[@"full"].frame=NSMakeRect(vw-(narrow?89:127),8,36,36);
+    _rail.hidden=immersive || vw<h || vw<520 || NSHeight(film)<(overlay?310:205) || !_sidebar.hidden;
     _rail.frame=NSMakeRect(vw-inset-55,round(NSMidY(film)-75),40,150);
     CGFloat ty=h-72;
     CGFloat labelWidth=_line.precise?96:63;
@@ -435,19 +459,18 @@ static NSTextField *clockLabel(void) {
     _buttons[@"forward"].frame=NSMakeRect(center+35,cy-19,38,38);
     _buttons[@"prev"].frame=NSMakeRect(center-118,cy-18,36,36);
     _buttons[@"next"].frame=NSMakeRect(center+82,cy-18,36,36);
-    _buttons[@"prev"].hidden=_buttons[@"next"].hidden=!visible || _queueSize<2 || compact;
+    _buttons[@"prev"].hidden=_buttons[@"next"].hidden=_queueSize<2 || compact;
     _buttons[@"prev"].enabled=_index>0;
     _buttons[@"next"].enabled=_index+1<_queueSize;
     _buttons[@"tracks"].frame=NSMakeRect(vw-55,cy-18,36,36);
     _buttons[@"speed"].frame=NSMakeRect(vw-121,cy-18,62,36);
-    _volume.hidden=!visible || vw<465;
-    _buttons[@"speed"].hidden=!visible || vw<416;
-    _buttons[@"tracks"].hidden=!visible || vw<340;
+    _volume.hidden=vw<465;
+    _buttons[@"speed"].hidden=vw<416;
     _status.frame=NSMakeRect(24,h/2-48,vw-48,82);
     if (_retryButton) _retryButton.frame=NSMakeRect(round(vw/2)-68,h/2+32,136,36);
     if (_upNext) {
         CGFloat width=MIN(332,vw-32);
-        _upNext.frame=NSMakeRect(vw-width-16,visible?62:16,width,56);
+        _upNext.frame=NSMakeRect(vw-width-16,62,width,56);
         _nextTitle.frame=NSMakeRect(14,8,width-110,19);
         _upNext.interior.subviews[2].frame=NSMakeRect(width-90,10,38,36);
         _upNext.interior.subviews[3].frame=NSMakeRect(width-46,10,36,36);
@@ -456,8 +479,8 @@ static NSTextField *clockLabel(void) {
     _toast.frame=NSMakeRect((vw-tw)/2,visible?66:22,tw,30);
     CGFloat font=fmin(42,fmax(15,vw/39+_captionScale));
     CGFloat cw=round(vw*.84);
-    CGFloat lower=NSMaxY(film)-(immersive && visible?94:MAX(14,NSHeight(film)*.055));
-    CGFloat upper=NSMinY(film)+(immersive && visible?48:12);
+    CGFloat lower=NSMaxY(film)-(overlay && visible?94:MAX(14,NSHeight(film)*.055));
+    CGFloat upper=NSMinY(film)+(overlay && visible?48:12);
     for (NSTextField *label in @[_caption,_secondCaption]) {
         CGFloat point=label==_caption?font:MAX(13,font*.86);
         EmberSizeCaption(label, point);
@@ -481,22 +504,38 @@ static NSTextField *clockLabel(void) {
         _accept.frame=NSMakeRect(14,34,side-28,32);
     }
 }
+- (void)pointerInside:(BOOL)inside {
+    _pointerOutside=!inside;
+    if (!_movie) return;
+    if (inside) { [self showControls]; return; }
+    if (!_line.dragging) [_line exit];
+    [self dismiss];
+    [self hideControls];
+}
+- (BOOL)canHideControls {
+    return _movie.ready && !_movie.error && !_keepControls && !_hoverMenu && _sidebar.hidden && !_line.dragging;
+}
 - (void)hideControls {
-    if (!_movie.playing || _hoverMenu || !_sidebar.hidden || _keepControls) return;
-    if (_line.dragging || !_line.popover.hidden) { [self showControls]; return; }
+    if (![self canHideControls] || (!_pointerOutside && !_movie.playing)) return;
+    if (!_pointerOutside && !_line.popover.hidden) { [self showControls]; return; }
+    [_hideTimer invalidate]; _hideTimer=nil;
+    if (_hidden) return;
     _hidden=YES;
-    for (NSView *v in _controls) v.hidden=YES;
+    [_controls setVisible:NO animated:YES];
     [self setTraffic:NO]; [self layout];
     [_tick invalidate]; _tick=nil;
     [self refresh:nil];
-    if (_window.keyWindow) [NSCursor setHiddenUntilMouseMoves:YES];
+    if (!_pointerOutside && _window.keyWindow) [NSCursor setHiddenUntilMouseMoves:YES];
 }
 - (void)showControls {
     if (!_movie) return;
+    // Playback changes (including a delayed click) can arrive after exit.
+    if (_pointerOutside && [self canHideControls]) { [self hideControls]; return; }
     if (_hidden) {
         _hidden=NO;
         [_tick invalidate]; _tick=nil;
-        for (NSView *v in _controls) v.hidden=NO;
+        if (_window.keyWindow) [NSCursor setHiddenUntilMouseMoves:NO];
+        [_controls setVisible:YES animated:_movie.ready];
         [self setTraffic:YES]; [self layout]; [self refresh:nil];
     }
     if (_movie.playing) {
@@ -571,7 +610,9 @@ static NSTextField *clockLabel(void) {
     BOOL find=[name isEqual:@"find"];
     _panel=name;
     if (_mini && name.length) [self mini];
+    BOOL wasHidden=_sidebar.hidden;
     _sidebar.hidden=!name.length || !_movie;
+    if (wasHidden!=_sidebar.hidden) [self updateWindowRefitting:NO];
     if (!name.length && _rows) {
         [_table deselectAll:nil];
         _rows=nil;
@@ -721,7 +762,6 @@ static NSTextField *clockLabel(void) {
     }];
 }
 - (void)files:(NSArray<NSURL *> *)urls {
-    if (!_quiet) [_window makeKeyAndOrderFront:nil];
     NSMutableArray *movies=[NSMutableArray array];
     NSURL *sub=nil;
     for (NSURL *url in urls) {
@@ -735,6 +775,7 @@ static NSTextField *clockLabel(void) {
         } else [movies addObject:url];
     }
     if (!movies.count) {
+        if (!_quiet) [_window makeKeyAndOrderFront:nil];
         if (sub && _movie.ready) [self subtitle:sub explicit:YES];
         else [self toast:sub?@"Open a video first":@"No videos found"];
         return;
@@ -775,10 +816,12 @@ static NSTextField *clockLabel(void) {
     _buttons[@"loop"].selected=NO;
     _queueSize=0;
     _sidebar.hidden=YES;
+    _prePanelSize=NSZeroSize;
     [_subNames removeAllObjects];_rows=nil;[_table reloadData];
     if (_mediaKeysReady) MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo=nil;
 }
 - (void)home {
+    BOOL wasWatching=_movie!=nil;
     [self clearMovie];
     _stage.watching=NO;
     // Finder opens can go straight to the first frame without loading art.
@@ -794,8 +837,9 @@ static NSTextField *clockLabel(void) {
     _hidden=NO;
     [self setTraffic:YES];
     for (NSView *v in _welcome) v.hidden=NO;
-    for (NSView *v in _controls) v.hidden=YES;
+    [_controls setVisible:NO animated:NO];
     if (_mini) [self mini];
+    if (wasWatching) [self updateWindowRefitting:YES];
     _privacy.selected=_private;_recentGlass.hidden=_recent.hidden=_private;
     [_window makeFirstResponder:_stage];
     [self layout];
@@ -803,6 +847,7 @@ static NSTextField *clockLabel(void) {
 - (void)open:(NSString *)path {
     measure("open");
     if (_mini) [self mini];
+    if (!_movie && !(_window.styleMask&NSWindowStyleMaskFullScreen)) _homeSize=_window.frame.size;
     [self clearMovie];
     _file=[NSURL fileURLWithPath:path];
     _filename.stringValue=path.lastPathComponent.stringByDeletingPathExtension;
@@ -844,15 +889,28 @@ static NSTextField *clockLabel(void) {
         });
     };
     for (NSView *v in _welcome) v.hidden=YES;
-    _hidden=YES;
-    [self showControls];
+    _hidden=NO;
+    [_controls setVisible:YES animated:NO];
+    [self setTraffic:YES];
     [self panel:@""];
     [_window makeFirstResponder:_stage];
-    if (!_quiet) [_window makeKeyAndOrderFront:nil];
-    else if (!_window.visible) [_window orderBack:nil];
     [self layout];
+    // On a direct launch, avoid flashing the wide welcome frame before
+    // the file's dimensions arrive. Still show progress on a slow open.
+    if (!_quiet && (_window.visible || _window.miniaturized)) [_window makeKeyAndOrderFront:nil];
     if (_movie.error) [self failed:_movie.error];
     else if (_movie.ready) [self ready];
+    else if (!_window.visible) {
+        __weak ReelMedia *opening=_movie;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            if (opening && opening==self->_movie) [self revealPlayer];
+        });
+    }
+}
+- (void)revealPlayer {
+    if (_window.visible || _window.miniaturized) return;
+    if (_quiet) [_window orderBack:nil];
+    else [_window makeKeyAndOrderFront:nil];
     measure("window ordered");
 }
 - (void)ready {
@@ -861,6 +919,10 @@ static NSTextField *clockLabel(void) {
     _line.duration=_movie.duration;
     _duration.stringValue=TimeLabel(_movie.duration,_line.precise);
     _angle=_movie.rotation;
+    [self updateWindowRefitting:YES];
+    [self revealPlayer];
+    // Fitting a portrait movie can put the pointer outside the new window.
+    [_stage trackPointerAt:_window.mouseLocationOutsideOfEventStream];
     _line.marks=_movie.chapters;
     for (NSDictionary *row in _movie.chapters) Send(@"mark",Millis([row[@"time"] doubleValue]),row[@"title"]);
     [_subNames addObjectsFromArray:_movie.subtitleTracks];
@@ -918,6 +980,7 @@ static NSTextField *clockLabel(void) {
     }
     _retryButton.hidden=_fatal;
     [self layout];
+    [self revealPlayer];
     [_tick invalidate]; _tick=nil;
     [_progress invalidate]; _progress=nil;
     _pendingSub=nil;
@@ -1014,6 +1077,7 @@ static NSTextField *clockLabel(void) {
     [_pip invalidatePlaybackState];
     [_buttons[@"toggle"] icon:on?@"pause.fill":@"play.fill" size:26];
     [self showControls];
+    if (on && _hidden) [self refresh:nil];
     [self nowPlaying];
 }
 - (void)nowPlaying {
@@ -1171,8 +1235,8 @@ static NSTextField *clockLabel(void) {
     return NO;
 }
 - (void)present:(NSMenu *)menu button:(NSView *)view {
-    [self showControls];
     _hoverMenu=YES;
+    [self showControls];
     NSView *v=(view && !view.hiddenOrHasHiddenAncestor)?view:_stage;
     NSPoint p=v==_stage?NSMakePoint(48,65):NSMakePoint(0,NSHeight(v.bounds));
     [menu popUpMenuPositioningItem:nil atLocation:p inView:v];
@@ -1247,19 +1311,21 @@ static NSTextField *clockLabel(void) {
     _mini=!_mini;
     if (_mini) {
         _preMini=_window.frame;
-        NSRect area=_window.screen.visibleFrame;
-        _window.minSize=NSMakeSize(390,225);
+        NSRect area=(_window.screen ?: NSScreen.mainScreen).visibleFrame;
+        _window.minSize=PlayerMinimum;
+        NSSize size=[self fittedSizeIn:area.size proposed:NSZeroSize];
         _window.level=NSFloatingWindowLevel;
         _window.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary;
-        [_window setFrame:NSMakeRect(NSMaxX(area)-460,NSMinY(area)+22,438,247) display:YES
+        [_window setFrame:NSMakeRect(NSMaxX(area)-size.width-22,NSMinY(area)+22,size.width,size.height) display:YES
                   animate:!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion];
         if (!_sidebar.hidden) Tap(@"escape");
     } else {
-        _window.minSize=NSMakeSize(620,365);
+        _window.minSize=PlayerMinimum;
         _window.level=NSNormalWindowLevel;
         _window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;
         [_window setFrame:_preMini display:YES animate:!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion];
     }
+    [self updateWindowRefitting:NO];
     [_buttons[@"pip"] icon:_mini?@"pip.exit":@"pip.enter" size:16];
     [self layout];
 }
@@ -1385,7 +1451,7 @@ static NSTextField *clockLabel(void) {
         if (_window.styleMask&NSWindowStyleMaskFullScreen) [_window toggleFullScreen:nil];
         else if (_mini) [self mini];
         else if (_movie) [self showControls];
-    } else if (IS("rotate")) { _angle=(_angle+1)%4; [self layout]; }
+    } else if (IS("rotate")) { _angle=(_angle+1)%4; [self updateWindowRefitting:YES]; [self layout]; }
     else if (IS("snapshot")) [self snapshot];
     else if (IS("airplay")) [self routeVideo];
     else if (IS("pip")) [self pictureInPicture];
@@ -1406,7 +1472,7 @@ static NSTextField *clockLabel(void) {
         _keepControls=!_keepControls;
         [_prefs setBool:_keepControls forKey:@"keepControls"];
         [_hideTimer invalidate]; _hideTimer=nil;
-        [self showControls];
+        [self updateWindowRefitting:YES]; [self showControls]; [self layout];
     }
     else if (IS("reveal") && _file) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_file]];
     else if (IS("info")) [self info];

@@ -17,7 +17,7 @@
         EmberButton *cancel=[EmberButton action:@"stopOnce" icon:@"xmark" help:@"Stop after this video"];
         cancel.rounding=18;
         [_upNext.interior addSubview:cancel];
-        [_stage addSubview:_upNext];
+        [_controls addSubview:_upNext];
     }
     _nextTitle.stringValue=_private?@"Next video":path.lastPathComponent.stringByDeletingPathExtension;
     ((NSButton *)_upNext.interior.subviews[2]).tag=index;

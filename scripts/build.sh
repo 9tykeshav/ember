@@ -44,7 +44,7 @@ fi
 codesign --verify --deep --strict "$app"
 du -sh "$out/MacOS/Ember" "$app"
 if [[ "${1:-}" == test ]]; then
-    [[ -f build/fixtures/Orbit.mkv ]] || ./tests/make-fixtures.sh
+    [[ -f build/fixtures/Orbit.mkv && -f build/fixtures/Small.mp4 && -f build/fixtures/Portrait.mp4 ]] || ./tests/make-fixtures.sh
     EMBER_TEST=1 "$out/MacOS/Ember"
 elif [[ "${1:-}" == package ]]; then
     # Never ship test hooks, fixtures or build paths.
@@ -57,7 +57,7 @@ elif [[ "${1:-}" == package ]]; then
     ditto -x -k dist/Ember-macOS-arm64.zip "$stage"
     codesign --verify --deep --strict "$stage/Ember.app"
     mkdir -p "$stage/Ember/.tools/av-src"
-    cp -R README.md LICENSE CHANGELOG.md Mac-video-player-research.md Player-demand.md THIRD-PARTY-NOTICES.txt .gitignore workspace.blood scripts tests modules native benchmarks "$stage/Ember/"
+    cp -R README.md LICENSE CHANGELOG.md Mac-video-player-research.md Player-demand.md THIRD-PARTY-NOTICES.txt .gitignore workspace.blood scripts tests modules native benchmarks docs "$stage/Ember/"
     find "$stage/Ember" -type d -name __pycache__ -prune -exec rm -rf {} +
     cp .tools/av-src/{ffmpeg-8.1.4,dav1d-1.6.0}.tar.xz "$stage/Ember/.tools/av-src/"
     ditto -c -k --keepParent --norsrc "$stage/Ember" dist/Ember-source.zip

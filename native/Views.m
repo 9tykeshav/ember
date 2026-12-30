@@ -159,6 +159,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 @implementation Stage {
     NSTrackingArea *_area;
     NSPoint _down;
+    NSTimeInterval _downTime;
     BOOL _moved;
     NSInteger _axis;
     double _dx,_dy;
@@ -166,17 +167,28 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 }
 - (BOOL)isFlipped {return YES;}
 - (BOOL)acceptsFirstResponder {return YES;}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return self.watching; }
 - (void)layout { [super layout]; if (self.onLayout) self.onLayout(); }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
-    if (_area) [self removeTrackingArea:_area];
-    _area=[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingActiveInKeyWindow|NSTrackingInVisibleRect|NSTrackingMouseMoved|NSTrackingMouseEnteredAndExited owner:self userInfo:nil];
+    // InVisibleRect follows resizes. Keep the same area as controls appear
+    // and disappear so layout changes don't manufacture another entry.
+    if (_area) return;
+    NSTrackingAreaOptions options=NSTrackingActiveAlways|NSTrackingInVisibleRect|NSTrackingEnabledDuringMouseDrag|
+                                  NSTrackingMouseMoved|NSTrackingMouseEnteredAndExited;
+    _area=[[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:self userInfo:nil];
     [self addTrackingArea:_area];
 }
-- (void)mouseMoved:(NSEvent *)event { if (self.activity) self.activity(); }
+- (void)trackPointerAt:(NSPoint)windowPoint {
+    if (self.pointerInside) self.pointerInside(NSPointInRect([self convertPoint:windowPoint fromView:nil],self.bounds));
+}
+- (void)mouseEntered:(NSEvent *)event { if (self.pointerInside) self.pointerInside(YES); }
+- (void)mouseExited:(NSEvent *)event { if (self.pointerInside) self.pointerInside(NO); }
+- (void)mouseMoved:(NSEvent *)event { [self trackPointerAt:event.locationInWindow]; }
 - (void)mouseDown:(NSEvent *)event {
-    _down=event.locationInWindow; _moved=NO;
-    if (self.activity) self.activity();
+    if (event.clickCount>1) [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(click) object:nil];
+    _down=event.locationInWindow; _downTime=event.timestamp; _moved=NO;
+    if (self.pointerInside) self.pointerInside(YES);
     [self.window makeFirstResponder:self];
 }
 - (void)mouseDragged:(NSEvent *)event {
@@ -188,14 +200,20 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     _down=next;
 }
 - (void)mouseUp:(NSEvent *)event {
+    [self trackPointerAt:event.locationInWindow];
     if (_moved) return;
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(click) object:nil];
     if (event.clickCount==2) Tap(self.watching?@"full":@"browse");
-    else if (self.watching) [self performSelector:@selector(click) withObject:nil afterDelay:.2];
+    else if (event.clickCount==1 && self.watching) {
+        // Reveal immediately on mouse-down. Wait only for the remaining
+        // double-click interval before committing the playback change.
+        NSTimeInterval wait=NSEvent.doubleClickInterval-(event.timestamp-_downTime);
+        [self performSelector:@selector(click) withObject:nil afterDelay:MAX(0,wait)];
+    }
 }
 - (void)click { if (self.watching) Tap(@"toggle"); }
 - (void)rightMouseDown:(NSEvent *)e { if (self.context) self.context(e); }
 - (void)resetGesture {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(click) object:nil];
     _axis=0; _dx=_dy=0;
     [_scrollTimer invalidate];
     _scrollTimer=nil;
@@ -228,7 +246,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 }
 - (void)scrollWheel:(NSEvent *)e {
     if (!self.watching || e.momentumPhase || e.phase==NSEventPhaseMayBegin) return;
-    if (self.activity) self.activity();
+    if (self.pointerInside) self.pointerInside(YES);
     CGFloat x=e.scrollingDeltaX,y=e.scrollingDeltaY;
     if (e.hasPreciseScrollingDeltas) [self scrollX:x y:y phase:e.phase];
     else if (fabs(x)>fabs(y)) Send(@"relative",llround(-x*1500),nil);
@@ -251,6 +269,32 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     NSArray *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     if (urls.count) self.files(urls);
     return urls.count>0;
+}
+@end
+
+@implementation PlayerControls {
+    BOOL _visible;
+}
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point {
+    if (!_visible) return nil;
+    NSView *hit=[super hitTest:point];
+    return hit==self ? nil : hit; // The video handles clicks between controls.
+}
+- (void)setVisible:(BOOL)visible animated:(BOOL)animated {
+    _visible=visible;
+    if (!animated || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        self.hidden=!visible;
+        self.alphaValue=visible?1:0;
+        return;
+    }
+    self.hidden=NO;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration=visible?.13:.18;
+        self.animator.alphaValue=visible?1:0;
+    } completionHandler:^{
+        if (!visible && !self->_visible) self.hidden=YES;
+    }];
 }
 @end
 
@@ -338,8 +382,15 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     _fraction=MIN(1,MAX(0,time/_duration));
     double width=MAX(1,self.bounds.size.width-12);
     NSRect box=_popover.frame;
-    box.origin.x=round(fmin(NSMaxX(self.frame)-box.size.width,fmax(NSMinX(self.frame),NSMinX(self.frame)+6+width*_fraction-box.size.width/2)));
-    box.origin.y=NSMinY(self.frame)-box.size.height-4;
+    CGFloat height=MIN(124,MAX(1,NSMinY(self.frame)-33));
+    box.size=NSMakeSize(round(218*height/124),height+25);
+    _still.frame=NSMakeRect(0,25,NSWidth(box),height);
+    _previewTime.frame=NSMakeRect(0,4,NSWidth(box),17);
+    // In a phone-sized window the preview can be wider than the timeline.
+    CGFloat x=NSMinX(self.frame)+6+width*_fraction-NSWidth(box)/2;
+    box.origin.x=round(NSWidth(box)>NSWidth(self.frame) ? NSMidX(self.frame)-NSWidth(box)/2 :
+                       MAX(NSMinX(self.frame),MIN(NSMaxX(self.frame)-NSWidth(box),x)));
+    box.origin.y=NSMinY(self.frame)-NSHeight(box)-4;
     _popover.frame=box;
     _popover.hidden=NO;
     _previewTime.stringValue=TimeLabel(time,_precise);
@@ -359,8 +410,11 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 - (void)mouseDragged:(NSEvent *)e { [self hoverAt:e]; }
 - (void)mouseUp:(NSEvent *)e {
     _dragging=NO;
-    Send(@"scrubEnd",Millis(_fraction*_duration),nil);
     [self exit];
+    // A drag can end outside the window without a matching tracking exit.
+    Stage *stage=(Stage *)self.window.contentView;
+    if ([stage isKindOfClass:Stage.class]) [stage trackPointerAt:e.locationInWindow];
+    Send(@"scrubEnd",Millis(_fraction*_duration),nil);
 }
 @end
 

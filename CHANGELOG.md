@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Portrait videos open in tall windows, including phone recordings that store their rotation separately. Small videos open in compact windows. In Fit mode, resizing the window preserves the picture's proportions.
+- Controls fade away when the pointer leaves the window, even while paused. Moving the pointer back reveals them without changing the size or position of the picture. **View → Keep Controls Visible** keeps them on screen.
+- Click the video to pause or resume. Double-click for full screen without changing playback, or drag the window to move it.
+- Timeline previews stay inside small windows. Releasing a scrub outside the window or switching to another app clears the overlay.
+
 ## 0.2.0
 
 - **EmberSound.** Stereo sound at normal speed now goes straight to Core Audio in the largest buffers the device takes. The system audio renderer wakes several threads for every small buffer. `native/EmberSound.m` also supplies the clock that the picture follows. Video stays on Apple's `AVSampleBufferDisplayLayer`.

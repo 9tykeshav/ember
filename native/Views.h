@@ -21,7 +21,8 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 @interface Stage:NSView
 @property(copy) void (^onLayout)(void);
 @property(copy) void (^files)(NSArray<NSURL *> *files);
-@property(copy) void (^activity)(void);
+@property(copy) void (^pointerInside)(BOOL inside);
+- (void)trackPointerAt:(NSPoint)windowPoint;
 @property(copy) void (^context)(NSEvent *event);
 @property BOOL watching,draggingFiles;
 @property(copy) BOOL (^pan)(CGFloat dx,CGFloat dy);
@@ -29,6 +30,9 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 - (void)resetGesture;
 - (void)scrollX:(CGFloat)x y:(CGFloat)y phase:(NSEventPhase)phase;
 @property(copy) void (^magnify)(CGFloat step);
+@end
+@interface PlayerControls:NSView
+- (void)setVisible:(BOOL)visible animated:(BOOL)animated;
 @end
 @interface Shade:NSView
 @property(nonatomic) BOOL top;

@@ -76,8 +76,55 @@
     }];
 }
 
+- (void)checkMovieWindow:(CGFloat)aspect {
+    NSRect frame=_window.frame, picture=_screen.frame;
+    NSSize smaller=NSMakeSize(NSWidth(frame)-40,NSHeight(frame));
+    [self windowWillStartLiveResize:[NSNotification notificationWithName:NSWindowWillStartLiveResizeNotification object:_window]];
+    NSSize resize=[self windowWillResize:_window toSize:smaller];
+    [self windowDidEndLiveResize:[NSNotification notificationWithName:NSWindowDidEndLiveResizeNotification object:_window]];
+    if (!NSEqualSizes(frame.size,picture.size) || !NSEqualRects(picture,_stage.bounds) ||
+        fabs(NSWidth(picture)-NSHeight(picture)*aspect)>1.5 ||
+        fabs(resize.width-resize.height*aspect)>1.5) {
+        NSLog(@"FAIL %@ window %@, picture %@, expected aspect %.3f",_file.lastPathComponent,
+              NSStringFromRect(frame),NSStringFromRect(picture),aspect);
+        exit(1);
+    }
+}
+
+- (void)movePointerInside:(BOOL)inside {
+    NSEvent *event=[NSEvent enterExitEventWithType:inside?NSEventTypeMouseEntered:NSEventTypeMouseExited
+        location:inside?NSMakePoint(10,10):NSMakePoint(-1,10) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:_window.windowNumber context:nil eventNumber:1 trackingNumber:0 userData:NULL];
+    if (inside) [_stage mouseEntered:event];
+    else [_stage mouseExited:event];
+}
+
+- (void)checkPointerExit {
+    NSRect picture=_screen.frame;
+    [_line previewTimeAt:1];
+    if (_hidden || _line.popover.hidden) { NSLog(@"FAIL expected visible controls and preview before exit"); exit(1); }
+    [self movePointerInside:NO];
+    if (!_hidden || !_line.popover.hidden ||
+        ![_window standardWindowButton:NSWindowCloseButton].hidden || !NSEqualRects(picture,_screen.frame)) {
+        NSLog(@"FAIL pointer exit left controls visible or moved the picture, playing=%d",_movie.playing); exit(1);
+    }
+}
+
+- (NSEvent *)mouseEvent:(NSEventType)type at:(NSPoint)point {
+    return [NSEvent mouseEventWithType:type location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                          windowNumber:_window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+}
+
+- (void)clickVideo {
+    NSPoint center=NSMakePoint(NSMidX(_stage.bounds),NSMidY(_stage.bounds));
+    [_stage mouseDown:[self mouseEvent:NSEventTypeLeftMouseDown at:center]];
+    [_stage mouseUp:[self mouseEvent:NSEventTypeLeftMouseUp at:center]];
+    if (_hidden || _buttons[@"toggle"].hiddenOrHasHiddenAncestor) { NSLog(@"FAIL click did not reveal controls"); exit(1); }
+}
+
 - (void)beginTests {
     if (getenv("EMBER_LONG")) { [self testLongTimeline]; return; }
+    NSSize homeSize=_window.frame.size;
     __block NSInteger step=0;
     __block double since=CACurrentMediaTime();
     __block BOOL preview=NO;
@@ -214,9 +261,99 @@
                 if (!p) return;
                 CVPixelBufferRelease(p);
                 NSLog(@"PASS unreadable file recovery, displayed frame after %.0f ms",1000*(CACurrentMediaTime()-started));
+                __weak App *weak=app;
+                app->_stage.pointerInside=^(BOOL inside){ [weak pointerInside:inside]; };
+                [app movePointerInside:YES];
+                [app checkPointerExit];
+                [app clickVideo];
+                step=50; since=CACurrentMediaTime(); return;
+            }
+            case 50:
+                if (m.playing) return;
+                [app checkPointerExit];
+                break;
+            case 51: {
+                if (elapsed<.3) return;
+                if (!app->_buttons[@"toggle"].hiddenOrHasHiddenAncestor) { NSLog(@"FAIL paused controls did not fade out"); exit(1); }
+                [app movePointerInside:YES];
+                [app windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:app->_window]];
+                if (!app->_hidden) { NSLog(@"FAIL controls stayed visible on focus loss"); exit(1); }
+                [app movePointerInside:YES];
+                NSPoint start=[app->_line convertPoint:NSMakePoint(18,10) toView:nil];
+                [app->_line mouseDown:[app mouseEvent:NSEventTypeLeftMouseDown at:start]];
+                [app->_line mouseUp:[app mouseEvent:NSEventTypeLeftMouseUp at:NSMakePoint(-10,start.y)]];
+                break;
+            }
+            case 52:
+                if (elapsed<.3) return;
+                if (m.playing || !app->_controls.hidden || !app->_line.popover.hidden) {
+                    NSLog(@"FAIL releasing a scrub outside left the paused overlay visible"); exit(1);
+                }
+                [app clickVideo];
+                [app movePointerInside:NO]; // Leave before the delayed single click resumes playback.
+                break;
+            case 53:
+                if (!m.playing || elapsed<.3) return;
+                if (!app->_hidden || !app->_controls.hidden) { NSLog(@"FAIL resume revealed controls after exit"); exit(1); }
+                [app movePointerInside:YES];
+                [app hideControls];
+                [app movePointerInside:YES]; // Reverse an in-flight idle fade.
+                app->_stage.pointerInside=nil;
+                break;
+            case 54: {
+                if (elapsed<.3) return;
+                NSPoint center=NSMakePoint(NSMidX(app->_stage.bounds),NSMidY(app->_stage.bounds));
+                if (!m.playing || app->_hidden || app->_controls.hidden || app->_controls.alphaValue<.99 ||
+                    [app->_stage hitTest:center]!=app->_stage) {
+                    NSLog(@"FAIL re-entry did not restore controls and video clicks"); exit(1);
+                }
+                NSLog(@"PASS pointer exit playing and paused, focus loss, outside scrub release, click to pause/resume and re-entry");
+                [app files:@[file(@"Small.mp4"),file(@"Portrait.mp4")]];
+                step=40; since=CACurrentMediaTime(); return;
+            }
+            case 40: {
+                if (!m.playing || ![app->_file.lastPathComponent isEqual:@"Small.mp4"]) return;
+                NSRect frame=app->_window.frame;
+                if (!NSEqualSizes(frame.size,NSMakeSize(320,240))) { NSLog(@"FAIL small window %@",NSStringFromRect(frame)); exit(1); }
+                [app checkMovieWindow:4./3];
+                [app hideControls];
+                if (!app->_hidden || !NSEqualRects(frame,app->_window.frame)) exit(1);
+                [app checkMovieWindow:4./3];
+                [app showControls];
+                if (app->_hidden || !NSEqualRects(frame,app->_window.frame)) exit(1);
+                [app checkMovieWindow:4./3];
+                [app->_line previewTimeAt:1];
+                if (!NSContainsRect(app->_stage.bounds,app->_line.popover.frame) ||
+                    NSIntersectsRect(app->_line.popover.frame,app->_line.frame)) exit(1);
+                [app->_line exit];
+                Tap(@"find"); break;
+            }
+            case 41:
+                if (app->_sidebar.hidden) return;
+                if (NSWidth(app->_window.frame)<620) exit(1);
+                Tap(@"escape"); break;
+            case 42:
+                if (!app->_sidebar.hidden) return;
+                if (!NSEqualSizes(app->_window.frame.size,NSMakeSize(320,240))) exit(1);
+                [app checkMovieWindow:4./3];
+                Tap(@"next"); break;
+            case 43:
+                if (!m.playing || ![app->_file.lastPathComponent isEqual:@"Portrait.mp4"]) return;
+                if (app->_angle%2!=1) { NSLog(@"FAIL portrait rotation"); exit(1); }
+                [app checkMovieWindow:9./16];
+                Tap(@"rotate"); break;
+            case 44:
+                if (app->_angle%2) return;
+                [app checkMovieWindow:16./9];
+                Tap(@"home"); break;
+            case 45:
+                if (m || app->_open.hidden) return;
+                if (!NSEqualSizes(homeSize,app->_window.frame.size)) {
+                    NSLog(@"FAIL home window size"); exit(1);
+                }
+                NSLog(@"PASS small window, stable controls, portrait metadata, manual rotation and Home");
                 [timer invalidate];[app->_prefs removePersistentDomainForName:[NSString stringWithFormat:@"dev.ember.test.%d",getpid()]];
                 [NSApp terminate:nil];return;
-            }
         }
         step++; since=CACurrentMediaTime();
     }];

@@ -157,7 +157,7 @@ open dist/Ember.app
 
 The first build downloads its pinned compiler and codec sources. See [Build and test](#build-and-test) for details.
 
-It plays MP4, MOV, MKV, WebM and other common containers. All 21 combinations in the [format tests](benchmarks/formats/README.md) passed on 0.1.3. We have not rerun that set on 0.2.0.
+It plays MP4, MOV, MKV, WebM and other common containers. All 21 combinations in the [format tests](benchmarks/formats/README.md) passed on 0.1.3. Those results apply to that build.
 
 ## Try it in 20 seconds
 
@@ -173,7 +173,7 @@ Find also accepts a chapter title, a bookmark or a timestamp such as `42:18` or 
 | Action | Shortcut or gesture |
 | --- | --- |
 | Open video, open folder, close video | ⌘O, ⇧⌘O, ⌘W |
-| Play or pause, momentary 2× | Tap Space, hold Space during playback |
+| Play or pause, momentary 2× | Click the video or tap Space, hold Space during playback |
 | Jump ten seconds, start over | ← / →, 0 |
 | Preview and fine scrub | Hover the timeline. Drag upward while scrubbing for smaller adjustments. ⌘Z undoes the last scrub. |
 | Volume, mute | ↑ / ↓, M |
@@ -193,7 +193,11 @@ Find also accepts a chapter title, a bookmark or a timestamp such as `42:18` or 
 
 Select a speed between 0.25× and 4× from the player controls. Open multiple files together to queue them. A folder opens its top-level videos in natural filename order. Same-name subtitle files load automatically. Find thumbnails show nearby keyframes, so the actual scene can differ slightly.
 
-With the controls visible, the standard window keeps transport and time outside the picture. Full screen and the compact floating window use overlays. Under **View**, choose **Keep Controls Visible** to stop auto-hide, or **Show Milliseconds** for a finer time display. Time is relative to the movie. The display does not read camera timecode.
+The window opens to match the video, including phone recordings with rotation metadata. Small videos stay compact. In Fit mode, dragging a window edge keeps the picture's proportions.
+
+Move the pointer out of the window to hide the controls, even while paused. Move it back in to reveal them. During playback they also fade away when the pointer is idle. Click the video to show the controls and pause or resume. Double-click for full screen, or drag to move the window. The picture stays in place as the controls appear and disappear.
+
+Under **View**, choose **Keep Controls Visible** to put the controls outside the picture in a standard window. Full screen and the floating window always use overlays. Choose **Show Milliseconds** for a finer time display. Time is relative to the movie. The display does not read camera timecode.
 
 **Playback → When Video Ends** offers Play Next, Stop, Repeat Video and Repeat Queue. Opening a single movie only queues that file. An active A–B loop takes priority. The queue lasts for the session. The playback policy sticks across launches.
 
@@ -252,6 +256,7 @@ python3 tests/launch.py --baseline build/previous/EmberTests.app --runs 10 \
 
 ## What the tests establish
 
+- Window tests cover small 4:3 videos, phone rotation metadata, manual rotation, resizing, timeline previews, and returning from Find. Pointer tests check that controls fade while paused, stay hidden after a scrub ends outside the window, and return on re-entry or a click.
 - The app test plays the test MKV, searches both dialogue matches, returns to the paused point and exercises replay with captions hidden. It opens queued H.264/AAC MP4 and MKV, loads a dropped subtitle file, changes audio, checks resume and privacy, plays VP9/Opus WebM, loops a segment and recovers from a missing file.
 - The seek test uses two six-second 3840 × 2160 Main 10 HEVC files with the same encoded picture and audio. It samples a grid of 3,600 luma values from the displayed frame and matches it to a sequential software decode. The intended frame must win at all 25 paused destinations per container. Timing includes polling and frame comparison. The audio test verifies nonzero decoded samples from both selected streams before the muted output stage. The full run compares all stereo samples from the default tracks against a separate FFmpeg decode. The frame-copy test also converts a full-size image with Core Image without modifying the clipboard.
 - The two-hour fixtures repeat an eight-second synthetic animation. Each file carries two AAC tracks, 12 chapters and 3,600 timed lines. The test starts at 42:18, searches near 1:59:56, cancels, undoes a scrub, reopens with the saved track and rate, and seeks near the end. This exercises long timelines without requiring a continuous two-hour viewing run.

@@ -82,4 +82,7 @@ tone() {
     -c copy -c:s srt -metadata:s:s:0 language=eng Orbit.mkv
 "${ff[@]}" -i Orbit.mp4 -map 0:v -map 0:a:0 -map_chapters -1 -vf scale=640:360 \
     -c:v libvpx-vp9 -threads:v 2 -speed 5 -g 48 -b:v 0 -crf 25 -c:a libopus -b:a 80k Orbit.webm
-ls -lh Orbit.{mp4,mkv,webm} Extra.srt
+# Small 4:3 video and a phone-style recording with a display matrix.
+"${ff[@]}" -f lavfi -i 'color=c=teal:s=320x240:r=24:d=3' -c:v libx264 -threads:v 2 Small.mp4
+"${ff[@]}" -display_rotation 90 -i Orbit.mp4 -map 0:v:0 -map_chapters -1 -c copy -t 2 Portrait.mp4
+ls -lh Orbit.{mp4,mkv,webm} Extra.srt Small.mp4 Portrait.mp4

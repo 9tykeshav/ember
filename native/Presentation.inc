@@ -1,3 +1,74 @@
+#pragma mark - Window sizing
+
+- (NSSize)pictureSize {
+    NSSize size=_movie.size; // Already corrected for non-square pixels.
+    if (!(size.width>0 && size.height>0) || !isfinite(size.width) || !isfinite(size.height)) return NSZeroSize;
+    return _angle%2 ? NSMakeSize(size.height,size.width) : size;
+}
+
+- (NSSize)fittedSizeIn:(NSSize)area proposed:(NSSize)proposed {
+    NSSize picture=[self pictureSize];
+    if (!picture.width) return proposed.width ? proposed : _window.frame.size;
+    BOOL pinned=_keepControls && !_mini;
+    CGFloat extraW=pinned ? 2*PlayerInset : 0, extraH=pinned ? PlayerHeader+PlayerFooter : 0;
+    CGFloat maxW=(_mini ? 438 : MIN(996,area.width*.82))-extraW;
+    CGFloat maxH=(_mini ? MIN(610,area.height-44) : area.height*.85)-extraH;
+    // Open small videos at their display size. Change both axes together
+    // when the controls need more space or the movie exceeds the display.
+    CGFloat minimum=MAX((PlayerMinimum.width-extraW)/picture.width,(PlayerMinimum.height-extraH)/picture.height);
+    CGFloat preferred=MIN(1,MIN(maxW/picture.width,maxH/picture.height));
+    if (proposed.width) {
+        BOOL horizontal=fabs(proposed.width-_resizeStart.width)>fabs(proposed.height-_resizeStart.height);
+        preferred=horizontal ? (proposed.width-extraW)/picture.width : (proposed.height-extraH)/picture.height;
+    }
+    CGFloat limit=MIN((area.width-extraW)/picture.width,(area.height-extraH)/picture.height);
+    CGFloat scale=MIN(limit,MAX(minimum,preferred));
+    return NSMakeSize(round(picture.width*scale)+extraW,round(picture.height*scale)+extraH);
+}
+
+// Constrain only a user's drag. AppKit manages the frame during fullscreen
+// transitions, and Fill mode deliberately allows a different aspect ratio.
+- (void)windowWillStartLiveResize:(NSNotification *)note { _resizeStart=_window.frame.size; }
+- (void)windowDidEndLiveResize:(NSNotification *)note { _resizeStart=NSZeroSize; }
+- (NSSize)windowWillResize:(NSWindow *)window toSize:(NSSize)size {
+    if (!_resizeStart.width || !_movie.ready || !_sidebar.hidden || _fill ||
+        (window.styleMask&NSWindowStyleMaskFullScreen)) return size;
+    return [self fittedSizeIn:(window.screen ?: NSScreen.mainScreen).visibleFrame.size proposed:size];
+}
+
+- (void)updateWindowRefitting:(BOOL)refit {
+    _needsFit|=refit;
+    if ((_window.styleMask&NSWindowStyleMaskFullScreen) || (_mini && !refit)) return;
+
+    NSRect frame=_window.frame, area=(_window.screen ?: NSScreen.mainScreen).visibleFrame;
+    NSSize size=frame.size;
+    _window.minSize=(_movie && _sidebar.hidden) ? PlayerMinimum : HomeMinimum;
+    if (_mini) {
+        size=[self fittedSizeIn:area.size proposed:NSZeroSize];
+    } else if (!_sidebar.hidden) {
+        // Borrow room for Find and Queue, then restore the compact player.
+        if (size.width<HomeMinimum.width || size.height<HomeMinimum.height) {
+            _prePanelSize=size;
+            size.width=MAX(size.width,HomeMinimum.width);
+            size.height=MAX(size.height,HomeMinimum.height);
+        }
+    } else {
+        if (_needsFit) size=_movie ? [self fittedSizeIn:area.size proposed:NSZeroSize] : _homeSize;
+        else if (_prePanelSize.width) size=_prePanelSize;
+        _prePanelSize=NSZeroSize;
+        _needsFit=NO;
+    }
+    if (NSEqualSizes(size,frame.size)) return;
+    size.width=MIN(NSWidth(area),MAX(_window.minSize.width,size.width));
+    size.height=MIN(NSHeight(area),MAX(_window.minSize.height,size.height));
+    NSPoint origin=NSMakePoint(round(NSMidX(frame)-size.width/2),round(NSMidY(frame)-size.height/2));
+    if (_window.screen) {
+        origin.x=MAX(NSMinX(area),MIN(NSMaxX(area)-size.width,origin.x));
+        origin.y=MAX(NSMinY(area),MIN(NSMaxY(area)-size.height,origin.y));
+    }
+    [_window setFrame:(NSRect){origin,size} display:YES];
+}
+
 #pragma mark - Framing and navigation
 
 - (void)setZoom:(CGFloat)scale {
