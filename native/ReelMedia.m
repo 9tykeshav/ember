@@ -234,6 +234,11 @@ static int64_t captionMS(double seconds) {
     _waiting = YES;
     _generation = 1;
     _speed = _volume = _routeSpeed = 1;
+    #ifdef EMBER_AUDIO_PROBE
+    // Capture the entire stream at 2x. Changing speed after opening would
+    // switch renderers and seek past the initial AAC priming packet.
+    if (getenv("EMBER_PCM_DUMP")) _speed = _routeSpeed = 2;
+    #endif
     _audioIndex = -1;
     _audioTracks = _subtitleTracks = _unavailableTracks = @[];
     _chapters = @[];

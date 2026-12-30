@@ -159,7 +159,7 @@ static int test(NSString *path,NSView *container) {
     CHECK(!m.error && m.size.width >= 320 && m.duration > 5);
     CHECK(m.audioTracks.count == 2);
     if (getenv("EMBER_PCM_DUMP")) {
-        m.speed=2;
+        CHECK(m.speed==2 && !m.usingDirectOutput);
         [m play];
         if (getenv("EMBER_REQUIRE_RUNWAY")) {
             __block int checks=0;

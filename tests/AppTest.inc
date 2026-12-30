@@ -91,6 +91,15 @@
     }
 }
 
+// Keep the offscreen window isolated from real tracking and focus events
+// while the run loop waits for playback or an animation to finish.
+- (void)simulatePointerEvents:(void (^)(void))events {
+    __weak App *weak=self;
+    _stage.pointerInside=^(BOOL inside){ [weak pointerInside:inside]; };
+    events();
+    _stage.pointerInside=nil;
+}
+
 - (void)movePointerInside:(BOOL)inside {
     NSEvent *event=[NSEvent enterExitEventWithType:inside?NSEventTypeMouseEntered:NSEventTypeMouseExited
         location:inside?NSMakePoint(10,10):NSMakePoint(-1,10) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
@@ -261,45 +270,53 @@
                 if (!p) return;
                 CVPixelBufferRelease(p);
                 NSLog(@"PASS unreadable file recovery, displayed frame after %.0f ms",1000*(CACurrentMediaTime()-started));
-                __weak App *weak=app;
-                app->_stage.pointerInside=^(BOOL inside){ [weak pointerInside:inside]; };
-                [app movePointerInside:YES];
-                [app checkPointerExit];
-                [app clickVideo];
+                [app simulatePointerEvents:^{
+                    [app movePointerInside:YES];
+                    [app checkPointerExit];
+                    [app clickVideo];
+                }];
                 step=50; since=CACurrentMediaTime(); return;
             }
-            case 50:
+            case 50: {
                 if (m.playing) return;
-                [app checkPointerExit];
+                [app simulatePointerEvents:^{ [app checkPointerExit]; }];
                 break;
+            }
             case 51: {
                 if (elapsed<.3) return;
                 if (!app->_buttons[@"toggle"].hiddenOrHasHiddenAncestor) { NSLog(@"FAIL paused controls did not fade out"); exit(1); }
-                [app movePointerInside:YES];
-                [app windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:app->_window]];
-                if (!app->_hidden) { NSLog(@"FAIL controls stayed visible on focus loss"); exit(1); }
-                [app movePointerInside:YES];
-                NSPoint start=[app->_line convertPoint:NSMakePoint(18,10) toView:nil];
-                [app->_line mouseDown:[app mouseEvent:NSEventTypeLeftMouseDown at:start]];
-                [app->_line mouseUp:[app mouseEvent:NSEventTypeLeftMouseUp at:NSMakePoint(-10,start.y)]];
+                [app simulatePointerEvents:^{
+                    [app movePointerInside:YES];
+                    [app windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification object:app->_window]];
+                    if (!app->_hidden) { NSLog(@"FAIL controls stayed visible on focus loss"); exit(1); }
+                    [app movePointerInside:YES];
+                    NSPoint start=[app->_line convertPoint:NSMakePoint(18,10) toView:nil];
+                    [app->_line mouseDown:[app mouseEvent:NSEventTypeLeftMouseDown at:start]];
+                    [app->_line mouseUp:[app mouseEvent:NSEventTypeLeftMouseUp at:NSMakePoint(-10,start.y)]];
+                }];
                 break;
             }
-            case 52:
+            case 52: {
                 if (elapsed<.3) return;
                 if (m.playing || !app->_controls.hidden || !app->_line.popover.hidden) {
                     NSLog(@"FAIL releasing a scrub outside left the paused overlay visible"); exit(1);
                 }
-                [app clickVideo];
-                [app movePointerInside:NO]; // Leave before the delayed single click resumes playback.
+                [app simulatePointerEvents:^{
+                    [app clickVideo];
+                    [app movePointerInside:NO]; // Leave before the delayed single click resumes playback.
+                }];
                 break;
-            case 53:
+            }
+            case 53: {
                 if (!m.playing || elapsed<.3) return;
                 if (!app->_hidden || !app->_controls.hidden) { NSLog(@"FAIL resume revealed controls after exit"); exit(1); }
-                [app movePointerInside:YES];
-                [app hideControls];
-                [app movePointerInside:YES]; // Reverse an in-flight idle fade.
-                app->_stage.pointerInside=nil;
+                [app simulatePointerEvents:^{
+                    [app movePointerInside:YES];
+                    [app hideControls];
+                    [app movePointerInside:YES]; // Reverse an in-flight idle fade.
+                }];
                 break;
+            }
             case 54: {
                 if (elapsed<.3) return;
                 NSPoint center=NSMakePoint(NSMidX(app->_stage.bounds),NSMidY(app->_stage.bounds));
