@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- See the first picture on supported videos while a slow sound device connects. Playback starts when audio is ready.
+- Locate distant frames faster during scrubbing, narrow folder searches as you type and mix stereo audio in blocks. See the [performance measurements](benchmarks/0.4.0/performance.md).
+- Open a video while Ember sets up its window. Near the end of playback, Ember can prepare one upcoming local file without opening another player or audio device.
+- Press **⇧⌘F** to find dialogue across a folder of videos. Choose a result to open the matching video and subtitle track.
+- Open **Bookmark Notes** with **⇧⌘B** to name moments, browse thumbnails, search your notes and export them to Markdown.
+- Reorder the play queue without interrupting the movie. Save and open local M3U8 playlists, or reopen a folder to resume the last video.
+- Turn on **Skip Silence** or **Show Audio Waveform** in Playback. **Auto-Sync Subtitles** estimates a timing correction for the selected audio and text tracks. Undo restores the previous delay.
+- Use **Audio Enhancements** to boost dialogue, normalize volume or adjust bass, midrange and treble. All three options start off.
+- Step between actual frame timestamps with **,** and **.** or hold **Option** while releasing the timeline to pause on a frame.
+- Toggle **Performance HUD** with **⇧⌘I** for the decoder, picture size, frame counters, playback rate and memory use.
+
 ## 0.3.0
 
 - Save the last 30 seconds or a marked selection as a MOV on compatible files. Save full-size PNGs, sequential frames or a timestamped contact sheet.

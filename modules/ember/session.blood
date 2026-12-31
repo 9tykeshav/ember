@@ -4,6 +4,12 @@ priv struct Session {
     queue: Vec<str> = []
     queue_search: QueueSearch = QueueSearch {}
     cursor: i64 = -1
+    speech: SpeechState = SpeechState {}
+    library_target: i64 = -1
+    library_track: i64 = -1
+    library_sub: str = ""
+    preloaded: i64 = -1
+    saved_queue: bool = false
     timeline: Timeline = Timeline {}
     rate: i64 = 100
     volume: i64 = 85
@@ -44,6 +50,7 @@ priv fn save(s: Session) needs { Mac } {
 
 priv fn play(mut s: Session, on: bool) needs { Mac } {
     s.playing = on
+    if !on { clear_preload(mut s) }
     tell("play", if on { 1 } else { 0 })
 }
 
@@ -101,6 +108,11 @@ priv fn switch_file(mut s: Session, index: i64) needs { Mac } {
     if index < 0 || index >= s.queue.len().to_i64() { return }
     save(s)
     s.cursor = index
+    s.preloaded = -1
+    s.library_target = -1
+    s.library_track = -1
+    s.library_sub = ""
+    s.speech = SpeechState {}
     s.queue_search = QueueSearch {}
     s.timeline = Timeline {}
     s.tracks.clear()
@@ -344,15 +356,31 @@ test "both subtitle tracks wake the quiet player" {
 
 priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
     match key {
+        "speechMap" | "syncSpeech" | "undoSync" | "speechOff" => speech_event(mut s, key, value, text)
+        "libraryOpen" => library_open(mut s, value, text)
+        "libraryMarks" => library_marks(mut s, text)
         "reset" => {
             save(s)
             s.cursor = -1
+            s.saved_queue = false
             s.queue.clear()
             s.queue_search = QueueSearch {}
         }
         "enqueue" => s.queue.push(text.clone())
         "enqueueBatch" => { if !text.is_empty() { s.queue = text.split("\0") } }
-        "start" => switch_file(mut s, 0)
+        "start" => {
+            s.saved_queue = !text.is_empty()
+            emit("queueSource", 0, text)
+            switch_file(mut s, if !s.incognito && value >= 0 && value < s.queue.len().to_i64() { value } else { 0 })
+        }
+        "savePlaylist" => {
+            if !s.incognito && !s.queue.is_empty() {
+                let list = playlist_text(s.queue)
+                if list.is_empty() { note("Playlist filenames cannot contain line breaks") }
+                else { emit("writePlaylist", s.cursor, list) }
+            }
+        }
+        "moveQueue" => move_row(mut s, value, std.num.parse_i64(text) ?? -1)
         "choose" => switch_file(mut s, value)
         "firstMatch" => {
             if s.panel != "list" || s.queue.is_empty() { return }
@@ -368,7 +396,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
         "autoFolder" | "restoreFolder" => {
             s.auto_folder = if key == "restoreFolder" { value == 1 } else { !s.auto_folder }
             tell("autoFolder", if s.auto_folder { 1 } else { 0 })
-            if key == "autoFolder" && s.auto_folder && !s.incognito && s.cursor == 0 && s.queue.len() == 1 {
+            if key == "autoFolder" && s.auto_folder && !s.saved_queue && !s.incognito && s.cursor == 0 && s.queue.len() == 1 {
                 tell("scanFolder", 1)
             }
         }
@@ -376,7 +404,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             if s.cursor == 0 && s.queue.len() == 1 { tell("scanFolder", 0) }
         }
         "folderResults" => {
-            if value == 1 && (!s.auto_folder || s.incognito) { return }
+            if value == 1 && (!s.auto_folder || s.saved_queue || s.incognito) { return }
             if include_folder(mut s, text) {
                 tell("queueIndex", s.cursor)
                 tell("queueSize", s.queue.len().to_i64())
@@ -392,6 +420,8 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
         "home" => {
             save(s)
             s.cursor = -1
+            s.speech = SpeechState {}
+            s.preloaded = -1
             s.playing = false
             s.panel = ""
             s.query = ""
@@ -405,7 +435,11 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             tell("home", 0)
         }
         "ready" => {
-            if !s.incognito {
+            if s.library_target >= 0 {
+                jump(s.library_target)
+                s.library_target = -1
+                library_select(mut s)
+            } else if !s.incognito {
                 let start = resumable(value, Mac.get("duration"))
                 if start > 0 {
                     jump(start)
@@ -413,7 +447,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
                 }
             }
             play(mut s, s.playing)
-            if s.auto_folder && !s.incognito && s.queue.len() == 1 { tell("scanFolder", 1) }
+            if s.auto_folder && !s.saved_queue && !s.incognito && s.queue.len() == 1 { tell("scanFolder", 1) }
         }
         "queueMode" => {
             s.queue_mode = std.num.clamp(value, 0, 3)
@@ -422,6 +456,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
         }
         "stopOnce" => {
             s.stop_once = true
+            clear_preload(mut s)
             s.notice = -1
             emit("upNext", -1, "")
             note("Stopping after this video")
@@ -447,6 +482,7 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
         }
         "private" => {
             s.incognito = !s.incognito
+            if s.incognito { clear_preload(mut s) }
             tell("private", if s.incognito { 1 } else { 0 })
             note(if s.incognito { "Private playback on" } else { "Private playback off" })
         }
@@ -467,8 +503,10 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             }
             cue_now(mut s, value)
             let wake = next_change(s, value)
+            wake = speech_tick(s, value, wake)
             if s.queue.len() > 1 {
                 let next = next_video(s.cursor, s.queue.len().to_i64(), s.queue_mode)
+                wake = plan_next(mut s, value, next, wake)
                 let show = if s.playing && !s.scrubbing && !s.stop_once && end < 0 && s.panel.is_empty() && s.timeline.origin.is_none() {
                     next_notice(value, Mac.get("duration"), next, s.cursor)
                 } else { -1 }
@@ -508,6 +546,11 @@ priv fn handle(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
             tell("play", 0)
         }
         "scrub" => jump(value)
+        "scrubFrame" => {
+            s.scrubbing = false
+            play(mut s, false)
+            tell("snapFrame", value)
+        }
         "scrubEnd" => {
             s.scrubbing = false
             jump(value)

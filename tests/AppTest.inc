@@ -483,3 +483,5 @@
 }
 
 #include "ReviewTest.inc"
+#include "ToolsTest.inc"
+#include "LibraryTest.inc"

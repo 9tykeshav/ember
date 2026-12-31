@@ -1,4 +1,5 @@
 #import "VideoPackets.h"
+#import "CaptionReader.h"
 #import "ReelMedia.h"
 #import "EmberSound.h"
 #import <malloc/malloc.h>
@@ -14,6 +15,7 @@ extern void inspectPixels(const AVFrame *frame, CVPixelBufferRef pixels);
 #import <libswresample/swresample.h>
 #import <libswscale/swscale.h>
 #import <stdatomic.h>
+#import <sys/stat.h>
 #import <libavutil/display.h>
 #ifdef EMBER_SOUND_TEST
 extern void inspectPCM(CMSampleBufferRef sample, int stream, double shift, double target);
@@ -49,6 +51,79 @@ static AVFormatContext *openLocal(NSURL *url, atomic_bool *closed) {
     av_dict_free(&opts);
     if (rc < 0) avformat_close_input(&f);
     return f;
+}
+
+// One speculative demuxer, no extra display layer, audio device or running
+// decoder. Only the main thread owns the pending slot. A published reader
+// transfers to exactly one media queue. Keep its interrupt flag alive until
+// avformat_close_input, including the protocol's own copy of that pointer.
+@interface EmberNextInput : NSObject {
+@public
+    NSURL *url;
+    atomic_bool cancelled, ready;
+    struct stat identity;
+    AVFormatContext *reader;
+    EmberPacketQueue prefix;
+}
+@end
+
+static EmberNextInput *pendingInput;
+static dispatch_queue_t preloadQueue(void) {
+    static dispatch_once_t once;
+    static dispatch_queue_t queue;
+    dispatch_once(&once,^{
+        queue=dispatch_queue_create("ember.next",dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
+    });
+    return queue;
+}
+
+@implementation EmberNextInput
+- (BOOL)unchanged {
+    struct stat now;
+    return !stat(url.fileSystemRepresentation,&now) && now.st_dev==identity.st_dev &&
+        now.st_ino==identity.st_ino && now.st_size==identity.st_size &&
+        now.st_mtimespec.tv_sec==identity.st_mtimespec.tv_sec &&
+        now.st_mtimespec.tv_nsec==identity.st_mtimespec.tv_nsec;
+}
+
+- (void)discard {
+    EmberClearPackets(&prefix);
+    avformat_close_input(&reader);
+}
+- (void)prepare {
+    if (cancelled) return;
+    NSNumber *local=nil;
+    if (![url getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:nil] || !local.boolValue ||
+        stat(url.fileSystemRepresentation,&identity) || !S_ISREG(identity.st_mode)) return;
+    reader=openLocal(url,&cancelled);
+    if (!reader) return;
+    // Decline large indices or probes. Never guess stream timing from a
+    // truncated probe. A miss takes the regular open path.
+    const int64_t budget=4*1024*1024;
+    bool light=false;
+    if (cancelled || !reader->pb || reader->nb_streams>32 || reader->nb_chapters>1000 ||
+        reader->pb->bytes_read>budget || EmberInspectStreams(reader,&prefix,&light)<0 ||
+        cancelled || reader->pb->bytes_read>budget || prefix.bytes>budget || ![self unchanged]) {
+        [self discard];
+        return;
+    }
+    ready=true;
+    measure("next input ready");
+}
+- (void)dealloc { [self discard]; }
+@end
+
+static EmberNextInput *takeInput(NSURL *url) {
+    EmberNextInput *input=pendingInput;
+    if (!input) return nil;
+    pendingInput=nil;
+    if (url && input->ready && [input->url.path isEqual:url.path]) return input;
+    input->cancelled=true;
+    // Discarding an open file must not block an AppKit event. This queue
+    // also serializes cleanup with an in-progress probe.
+    dispatch_async(preloadQueue(),^{ [input discard]; });
+    return nil;
 }
 
 static NSString *tag(AVDictionary *tags, const char *name) {
@@ -141,16 +216,15 @@ static AVCodecContext *decoderFor(AVStream *stream) {
     return createDecoder(stream, NO);
 }
 
-static BOOL textTrack(enum AVCodecID c) {
-    return c == AV_CODEC_ID_SUBRIP || c == AV_CODEC_ID_WEBVTT || c == AV_CODEC_ID_TEXT ||
-           c == AV_CODEC_ID_ASS || c == AV_CODEC_ID_SSA || c == AV_CODEC_ID_MOV_TEXT;
-}
-static int64_t captionMS(double seconds) {
-    return llround(fmin(31536000,fmax(0,seconds))*1000);
-}
+typedef struct {
+    uint8_t flags; // Bit 0 raises centered dialogue, bit 1 enables linked RMS normalization.
+    int8_t bass, mid, treble;
+} EmberTone;
+static BOOL hasTone(EmberTone t) { return t.flags || t.bass || t.mid || t.treble; }
 
 @implementation ReelMedia {
     NSURL *_url;
+    EmberNextInput *_seed;
     AVSampleBufferAudioRenderer *_audio;
     AVSampleBufferDisplayLayer *_layer;
     AVSampleBufferVideoRenderer *_video;
@@ -181,7 +255,9 @@ static int64_t captionMS(double seconds) {
     EmberPacketQueue _held;
     BOOL _sparse;
     unsigned _leadingCount;
-    BOOL _primed;
+    BOOL _primed, _openingPicture;
+    CGSize _openingSize;
+    NSInteger _openingRotation;
     int _vi, _ai;
     NSArray<NSNumber *> *_audios, *_pendingCaptions;
     struct SwsContext *_converter;
@@ -207,6 +283,10 @@ static int64_t captionMS(double seconds) {
     #ifdef EMBER_AUDIO_PROBE
     AACProbe _probe;
     #endif
+    EmberTone _requestedTone, _tone; // Main and decoder queue copies, respectively.
+    BOOL _enhancing;
+    float _filter[18];
+    atomic_int _decoder;
     float *_batch;
     int _capacity, _samples;
     double _batchTime;
@@ -228,9 +308,20 @@ static int64_t captionMS(double seconds) {
     BOOL _eof, _sentEnd, _failed, _started;
 }
 
++ (void)preloadURL:(NSURL *)url {
+    if (pendingInput && [pendingInput->url.path isEqual:url.path]) return;
+    takeInput(nil);
+    if (!url.isFileURL || !url.fileSystemRepresentation) return;
+    EmberNextInput *input=[EmberNextInput new];
+    input->url=url;
+    pendingInput=input;
+    dispatch_async(preloadQueue(),^{ [input prepare]; });
+}
+
 - (instancetype)initWithURL:(NSURL *)url {
     if (!(self = [super init])) return nil;
     _url = url;
+    _seed=takeInput(url);
     _waiting = YES;
     _generation = 1;
     _speed = _volume = _routeSpeed = 1;
@@ -283,10 +374,18 @@ static int64_t captionMS(double seconds) {
 - (void)open {
     measure("open worker");
     if (_closed) return;
-    _format = openLocal(_url, &_closed);
+    BOOL warmed=_seed && [_seed unchanged];
+    if (warmed) {
+        _format=_seed->reader; _seed->reader=NULL;
+        _held=_seed->prefix; _seed->prefix=(EmberPacketQueue){0};
+        measure("adopted next input");
+    } else {
+        [_seed discard];
+        _format = openLocal(_url, &_closed);
+    }
     if (!_format) { [self fail:@"The file is unreadable or its container isn’t supported."]; return; }
     bool light=false;
-    int result=EmberInspectStreams(_format,&_held,&light);
+    int result=warmed ? 0 : EmberInspectStreams(_format,&_held,&light);
     if (result<0 && light && !_closed) {
         EmberClearPackets(&_held);
         avformat_close_input(&_format);
@@ -301,11 +400,24 @@ static int64_t captionMS(double seconds) {
     if (light) measure("Blood AVC probe");
     _vi = av_find_best_stream(_format, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (_vi < 0) { [self fail:@"No video track was found."]; return; }
+    // Audio device discovery and VideoToolbox initialization can both
+    // block on system services on first launch. Join them only when the
+    // display layer is available. All later route changes stay serialized.
+    int best = av_find_best_stream(_format, AVMEDIA_TYPE_AUDIO, -1, _vi, NULL, 0);
+    __block EmberSound *initialSound=nil;
+    if (best>=0 && _routeSpeed==1 && avcodec_find_decoder(_format->streams[best]->codecpar->codec_id)) {
+        dispatch_group_async(_setup,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+            measure("opening audio");
+            if (!self->_closed) initialSound=[EmberSound soundOnQueue:self->_queue];
+            measure("route prepared");
+        });
+    }
     AVStream *v = _format->streams[_vi];
     const char *container=_format->iformat->name;
     _sparse=!strcmp(container,"mpeg") || !strcmp(container,"ogg");
     [self prepareCompressed];
     if (!_compressed) _vd = decoderFor(v);
+    _decoder=_compressed ? 1 : 0;
     measure("decoder created");
     if (!_vd && !_compressed) {
         [self fail:[NSString stringWithFormat:@"Unable to decode %s video.",avcodec_get_name(v->codecpar->codec_id)]];
@@ -332,7 +444,6 @@ static int64_t captionMS(double seconds) {
     BOOL imageSubs=NO;
     NSMutableArray *subs = [NSMutableArray array], *subIndices = [NSMutableArray array], *chapters = [NSMutableArray array];
     NSInteger preferred = -1;
-    int best = av_find_best_stream(_format, AVMEDIA_TYPE_AUDIO, -1, _vi, NULL, 0);
     for (unsigned i=0; i<_format->nb_streams; ++i) {
         AVStream *s = _format->streams[i];
         AVCodecParameters *p = s->codecpar;
@@ -364,11 +475,16 @@ static int64_t captionMS(double seconds) {
     }
     _frameInterval = 1.0 / fps;
     _length = duration;
+    _openingSize=size;
+    _openingRotation=rotation;
     // Prime the first frames while AppKit is still constructing the window.
     // The main thread may only use the clock and audio renderer after ready.
     dispatch_group_notify(_setup,_queue, ^{
         if (self->_closed) return;
-        [self chooseRoute];
+        // Keep the displayed still until the normally timed stream takes
+        // over. The held prefix starts at the original demux position.
+        if (self->_openingPicture) [self->_video flush];
+        [self chooseRoute:initialSound];
         measure("renderers connected");
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_closed) return;
@@ -391,7 +507,7 @@ static int64_t captionMS(double seconds) {
             self->_ready = YES;
             if (self.onReady) self.onReady();
             if (self->_generation==1 && (self->_pending>0 ||
-                (self->_audioIndex>=0 && (self->_audioDelay ||
+                (self->_audioIndex>=0 && (self->_audioDelay || hasTone(self->_requestedTone) ||
                   (self->_surroundEnabled && [self mayUseSurround])))))
                 [self seek:self->_pending];
             [self startCaptions];
@@ -404,13 +520,58 @@ static int64_t captionMS(double seconds) {
     });
 }
 
+// Only requested after the progress window delay. Keep every packet,
+// including interleaved audio, for the normal decoder. Allocate the slot
+// before reading so even allocation failure cannot lose a packet.
+- (void)showOpeningPicture:(void (^)(void))shown {
+    if (_ready || _error || _closed) return;
+    dispatch_async(_queue,^{
+        if (self->_clock || self->_closed || self->_failed || !self->_compressed ||
+            self->_openingPicture || !self->_video.readyForMoreMediaData) return;
+        EmberPacketQueue *q=&self->_held;
+        for (unsigned i=0;i<MIN(16,EmberQueueLimit) && q->bytes<1024*1024 && !self->_closed;i++) {
+            unsigned slot=(q->head+i)%EmberQueueLimit;
+            if (i==q->count) {
+                AVPacket *next=av_packet_alloc();
+                if (!next || av_read_frame(self->_format,next)<0) { av_packet_free(&next); return; }
+                q->packets[slot]=next;
+                q->count++;
+                q->bytes+=next->size;
+            }
+            AVPacket *packet=q->packets[slot];
+            if (packet->stream_index!=self->_vi) continue;
+            if (q->bytes>1024*1024 || !(packet->flags&AV_PKT_FLAG_KEY) ||
+                (packet->flags&(AV_PKT_FLAG_DISCARD|AV_PKT_FLAG_CORRUPT)) ||
+                av_packet_get_side_data(packet,AV_PKT_DATA_NEW_EXTRADATA,NULL)) return;
+            CMSampleTimingInfo timing={kCMTimeInvalid,kCMTimeZero,kCMTimeInvalid};
+            CMSampleBufferRef sample=EmberCopyVideoSample(packet,self->_compressed,self->_packetPool,timing);
+            if (!sample) return;
+            CFArrayRef attrs=CMSampleBufferGetSampleAttachmentsArray(sample,YES);
+            if (attrs) {
+                CFMutableDictionaryRef d=(CFMutableDictionaryRef)CFArrayGetValueAtIndex(attrs,0);
+                CFDictionarySetValue(d,kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
+                [self->_video enqueueSampleBuffer:sample];
+                self->_openingPicture=YES;
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if (self->_closed || self->_ready || self->_error) return;
+                    self->_size=self->_openingSize;
+                    self->_rotation=self->_openingRotation;
+                    shown();
+                });
+            }
+            CFRelease(sample);
+            return;
+        }
+    });
+}
+
 // Pick a sound output on the media queue. The main thread only sees the swap
 // between turns, while the transport is waiting for this seek to finish.
-- (void)chooseRoute {
+- (void)chooseRoute:(EmberSound *)initialSound {
     BOOL direct=_audios.count && !_declineDirect && !_wide && _routeSpeed==1 && EmberSound.deviceSuitable;
     if (_clock && direct==(_direct!=nil) && !(_direct && _deviceChanged)) return;
     _deviceChanged=NO;
-    EmberSound *next=direct ? [EmberSound soundOnQueue:_queue] : nil, *old=_direct;
+    EmberSound *next=direct ? (initialSound ?: [EmberSound soundOnQueue:_queue]) : nil, *old=_direct;
     if (direct && !next) _declineDirect=YES;
     if (!next && !_systemClock) {
         _systemClock=[AVSampleBufferRenderSynchronizer new];
@@ -434,7 +595,14 @@ static int64_t captionMS(double seconds) {
     next.onRefill=^{ [weak tick]; };
     next.onFailure=^{ [weak leaveDirect]; };
     next.onDeviceChange=^{ [weak deviceChanged]; };
-    dispatch_sync(dispatch_get_main_queue(), ^{
+    if (!_clock) {
+        _direct=next;
+        _clock=next ? (id)next : _systemClock;
+        _audio=next ? (id)next : _systemAudio;
+        if (next) dispatch_async(dispatch_get_main_queue(), ^{
+            if (!self->_closed) self->_layer.controlTimebase=next.timebase;
+        });
+    } else dispatch_sync(dispatch_get_main_queue(), ^{
         self->_layer.controlTimebase=next ? next.timebase : NULL;
         self->_direct=next;
         self->_clock=next ? (id)next : self->_systemClock;
@@ -464,7 +632,7 @@ static int64_t captionMS(double seconds) {
         if (m && !m->_closed && m->_ready && !m->_ended) [m seek:m.time];
     });
 }
-- (BOOL)usingDirectOutput { return _direct!=nil; }
+- (BOOL)usingDirectOutput { return _ready && _direct!=nil; }
 - (CVPixelBufferRef)copyPicture { return [_video copyDisplayedPixelBuffer]; }
 
 // The media queue owns the observer. Blood sets the queue budget on open or
@@ -542,54 +710,7 @@ static int64_t captionMS(double seconds) {
     if (_closed) return;
     AVFormatContext *f = openLocal(_url, &_closed);
     if (!f) return;
-    for (unsigned i=0; i<f->nb_streams; ++i) if (![indices containsObject:@(i)]) f->streams[i]->discard = AVDISCARD_ALL;
-    AVPacket *p = av_packet_alloc();
-    NSMutableData *batch = [NSMutableData data];
-    NSUInteger count = 0, bytes = 0, lines = 0;
-    // Map stream index to caption track without allocating one NSNumber
-    // for every interleaved audio or video packet.
-    uint16_t tracks[256];
-    memset(tracks,0xff,sizeof(tracks));
-    for (NSUInteger i=0;i<indices.count;i++) {
-        NSUInteger stream=indices[i].unsignedIntegerValue;
-        if (stream<256) tracks[stream]=(uint16_t)i;
-    }
-    while (p && !_closed && count < 100000 && bytes < 16*1024*1024 && av_read_frame(f,p) >= 0) {
-        unsigned index=(unsigned)p->stream_index;
-        if (index<256 && index<f->nb_streams && tracks[index]!=UINT16_MAX && p->pts!=AV_NOPTS_VALUE &&
-            p->size>0 && p->size<=65536 && p->data && bytes+p->size<=16*1024*1024) {
-            AVStream *s=f->streams[index];
-            enum AVCodecID codec=s->codecpar->codec_id;
-            // MOV text tracks also carry two-byte clear events. Their
-            // timing is already represented by the previous cue duration.
-            if (codec==AV_CODEC_ID_MOV_TEXT && (p->size<2 || !(p->data[0]|p->data[1]))) {
-                av_packet_unref(p);
-                continue;
-            }
-            uint16_t kind=codec==AV_CODEC_ID_MOV_TEXT ? 1 :
-                (codec==AV_CODEC_ID_ASS || codec==AV_CODEC_ID_SSA ? 2 : 0);
-            double scale=av_q2d(s->time_base);
-            double t=p->pts*scale-_origin;
-            double end=t+(p->duration>0 ? p->duration*scale : 3);
-            if (isfinite(t) && isfinite(end)) {
-                EmberCueHeader header={(uint32_t)p->size,tracks[index],kind,captionMS(t),captionMS(end)};
-                [batch appendBytes:&header length:sizeof(header)];
-                [batch appendBytes:p->data length:p->size];
-                bytes+=p->size;
-                count++;
-                lines++;
-                if (count==1 || lines==64 || batch.length>=65536) {
-                    // Transfer ownership. Never mutate a published batch.
-                    [self sendCues:batch];
-                    batch=[[NSMutableData alloc] init];
-                    lines=0;
-                }
-            }
-        }
-        av_packet_unref(p);
-    }
-    if (batch.length) [self sendCues:batch];
-    av_packet_free(&p);
+    EmberReadCaptions(f,indices,_origin,&_closed,^(NSData *batch){ [self sendCues:batch]; });
     avformat_close_input(&f);
 }
 
@@ -668,6 +789,7 @@ static int64_t captionMS(double seconds) {
         _lastSkippedPTS=fmax(_lastSkippedPTS,pts);
         return;
     }
+    if (!_started) _decoder=f->format==AV_PIX_FMT_VIDEOTOOLBOX ? 2 : 3;
     CVPixelBufferRef pixels=[self copyPixels:f];
     if (pixels) EmberTagPicture(pixels,f,_format->streams[_vi]->codecpar,&_masteringData,&_lightData);
     [self showPixels:pixels pts:pts span:span];
@@ -855,6 +977,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
         .mBytesPerFrame=bytes,.mChannelsPerFrame=channels,.mBitsPerChannel=32};
     if (CMAudioFormatDescriptionCreate(NULL,&fmt,tag?sizeof(layout):0,tag?&layout:NULL,0,NULL,NULL,&_pcm))
         return NO;
+    memset(_filter,0,sizeof(_filter));
     _channels=channels;
     _outputCount=channels;
     return YES;
@@ -868,6 +991,11 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
     int n=_samples;
     _batch=NULL; _samples=_capacity=0;
     if (_closed || _failed || _active!=_generation) { free(pcm); return; }
+    // Never touch the Core Audio callback. Enabled filters run once per
+    // contiguous batch before either PCM renderer takes ownership.
+    if (_enhancing)
+        ember_enhance(pcm,(size_t)n*_channels,_filter,18,_channels,_inputRate,
+                      _tone.flags,_tone.bass,_tone.mid,_tone.treble);
     size_t bytes=(size_t)n*_channels*sizeof(float);
     CMBlockBufferRef block=NULL;
     if (CMBlockBufferCreateWithMemoryBlock(NULL,pcm,bytes,kCFAllocatorMalloc,NULL,0,bytes,0,&block)) {
@@ -986,6 +1114,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
     // Only one retry. Rewind both tracks to the same instant.
     measure("falling back to general decoder");
     [self disableCompressed];
+    _decoder=0;
     [self configureReserve];
     _vd=decoderFor(_format->streams[_vi]);
     if (!_vd) { [self fail:@"Unable to restart the video decoder."]; return; }
@@ -1373,7 +1502,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
     _videoUntil = _audioUntil = 0;
     _eof = _sentEnd = _started = NO;
     BOOL wasDirect=_direct!=nil;
-    [self chooseRoute];
+    [self chooseRoute:nil];
     wasDirect=wasDirect && !_direct;
     [_clock setRate:0 time:stamp(seconds)];
     measure("clock positioned");
@@ -1389,7 +1518,9 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
         if (_delayReader) avformat_close_input(&_delayReader);
     }
     else if (![self positionSound:ai]) [self clearDelay];
-    BOOL changed=wasShifted!=(_delayReader!=NULL);
+    BOOL changed=wasShifted!=(_delayReader!=NULL) || _enhancing!=hasTone(_tone);
+    _enhancing=hasTone(_tone);
+    if (_enhancing) memset(_filter,0,sizeof(_filter));
     if (ai!=_ai) _rejectWide=NO;
     _outputCount=ai<0 ? 0 : 2;
     if (ai != _ai || changed || (_aac && (_declineAAC || !_compressed || _direct)) || (!_aac && _ad && !_direct && wasDirect)) {
@@ -1398,7 +1529,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
         _ai = ai;
         if (_ai >= 0) {
             AVStream *stream=_format->streams[_ai];
-            if (_compressed && !_declineAAC && !_delayReader && !_direct)
+            if (_compressed && !_declineAAC && !_delayReader && !_direct && !_enhancing)
                 _aac=copyAACFormat(_format->iformat->name,stream->codecpar);
             if (_aac) _aacRate=stream->codecpar->sample_rate;
             else {
@@ -1464,6 +1595,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
     double shift=_audioDelay;
     BOOL wide=_surroundEnabled && [self mayUseSurround];
     float speed=_speed;
+    EmberTone tone=_requestedTone;
     unsigned token = ++_generation;
     dispatch_async(_queue, ^{
         if (self->_closed || token!=self->_generation) return;
@@ -1471,6 +1603,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
         if (self->_wide!=wide) self->_rejectWide=NO;
         self->_wide=wide;
         self->_routeSpeed=speed;
+        self->_tone=tone;
         [self reset:t audio:index token:token];
     });
 }
@@ -1495,6 +1628,25 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
     _audioIndex = index;
     [self seek:self.time];
 }
+- (NSString *)decoderLabel {
+    switch (atomic_load(&_decoder)) {
+        case 1: return @"AVFoundation";
+        case 2: return @"VideoToolbox";
+        case 3: return @"Software";
+        default: return @"Preparing";
+    }
+}
+
+- (void)setDialogueBoost:(BOOL)boost normalize:(BOOL)normalize
+                    bass:(NSInteger)bass mid:(NSInteger)mid treble:(NSInteger)treble {
+    EmberTone tone={ (boost?1:0)|(normalize?2:0), MIN(12,MAX(-12,bass)),
+                     MIN(12,MAX(-12,mid)), MIN(12,MAX(-12,treble)) };
+    if (memcmp(&_requestedTone,&tone,sizeof(tone))==0) return;
+    _requestedTone=tone;
+    // Flush queued samples to apply the new gain at the current position.
+    if (_ready && _audioIndex>=0 && !_ended) [self seek:self.time];
+}
+
 - (NSInteger)audioChannels { return atomic_load(&_outputCount); }
 - (BOOL)mayUseSurround {
     if (_audioIndex<0) return NO;
@@ -1527,6 +1679,7 @@ static AudioChannelLayoutTag surroundLayout(const AVChannelLayout *layout) {
 }
 - (void)close {
     if (atomic_exchange(&_closed,true)) return;
+    if (_seed) _seed->cancelled=true;
     _onAudioNotice=nil;
     ++_generation;
     [self pause];

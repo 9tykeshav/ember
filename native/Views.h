@@ -40,6 +40,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 @property(nonatomic) BOOL top;
 @end
 @interface TimelineView:NSView
+@property(nonatomic,copy) NSData *waveform;
 @property double now, duration, anchor, loopIn, loopOut;
 @property NSArray<NSDictionary *> *marks;
 @property EmberThumb *thumb;

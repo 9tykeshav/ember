@@ -1,3 +1,4 @@
+#import "EmberSpeech.h"
 #import "ember.h"
 #import <QuartzCore/QuartzCore.h>
 #import "Views.h"
@@ -359,6 +360,7 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
 - (void)drawRect:(NSRect)dirty {
     double w=self.bounds.size.width-12, y=NSMidY(self.bounds), h=_hover||_dragging?5:3;
     double r=_dragging?_fraction:MIN(1,_now/fmax(.001,_duration));
+    if (_waveform.length) EmberDrawWaveform(_waveform,w,y,r);
     NSRect bar=NSMakeRect(6,y-h/2,w,h);
     [[NSColor colorWithWhite:1 alpha:.32] setFill];
     [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:h/2 yRadius:h/2] fill];
@@ -438,7 +440,8 @@ NSTextField *Label(NSString *text,CGFloat size,NSFontWeight weight,CGFloat alpha
     // A drag can end outside the window without a matching tracking exit.
     Stage *stage=(Stage *)self.window.contentView;
     if ([stage isKindOfClass:Stage.class]) [stage trackPointerAt:e.locationInWindow];
-    Send(@"scrubEnd",Millis(_fraction*_duration),nil);
+    BOOL snap=(e.modifierFlags&NSEventModifierFlagOption)!=0;
+    Send(snap?@"scrubFrame":@"scrubEnd",Millis(_fraction*_duration),nil);
 }
 @end
 

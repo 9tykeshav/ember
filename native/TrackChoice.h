@@ -7,7 +7,7 @@ static NSString *LanguageCode(NSString *tag) {
     return [[canonical componentsSeparatedByString:@"-"].firstObject lowercaseString] ?: @"";
 }
 
-static NSInteger PreferredIndex(NSArray<NSDictionary *> *tracks, NSDictionary *choice, NSInteger fallback) {
+static inline NSInteger PreferredIndex(NSArray<NSDictionary *> *tracks, NSDictionary *choice, NSInteger fallback) {
     NSString *language=choice[@"language"];
     if (tracks.count<=1 && !language.length) return fallback;
     NSInteger role=[choice[@"role"] integerValue];

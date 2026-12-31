@@ -1,0 +1,228 @@
+namespace ember
+
+// One byte per 20 ms of the presentation clock. Keep the largest peak
+// across all channels. An anti-phase stereo pair must never look silent.
+// Zero denotes missing data, 1 means a decoded frame below -52 dBFS.
+// Values stay in the ASCII range so the map fits the normal event bridge.
+@budget(max_heap_allocs: 0)
+@export("ember_wave_level")
+pub fn wave_level(pcm: [i16]) -> u8 {
+    if pcm.is_empty() { return 0 }
+    let low = std.simd.i16x16.splat(0)
+    let high = low
+    let i: u64 = 0
+    while pcm.len() - i >= 16 {
+        let block = std.simd.i16x16.load_slice(pcm, i)
+        low = std.simd.i16x16.min(low, block)
+        high = std.simd.i16x16.max(high, block)
+        i += 16
+    }
+    let peaks = std.simd.i16x16.to_array(std.simd.i16x16.max(high,
+        std.simd.i16x16.sat_sub(std.simd.i16x16.splat(0), low)))
+    let peak: i64 = 0
+    for p in peaks { peak = std.num.max(peak, p.to_i64()) }
+    while i < pcm.len() {
+        let p = pcm[i].to_i64()
+        peak = std.num.max(peak, std.num.max(-p, p))
+        i += 1
+    }
+    if peak <= 82 { return 1 }
+    std.num.min(127, std.u64.isqrt(peak.to_u64()/2)).to_u8()
+}
+
+@derive(Copy)
+priv struct PauseRange {
+    start: i64
+    end: i64
+}
+
+priv struct SpeechState {
+    gaps: Vec<PauseRange> = []
+    undo_track: i64 = -1
+    undo_ms: i64 = 0
+}
+
+priv fn pauses(levels: [u8]) -> Vec<PauseRange> {
+    let gaps: Vec<PauseRange> = []
+    let i: u64 = 0
+    let heard = false
+    while i < levels.len() {
+        if levels[i] != 1 {
+            heard = levels[i] > 1
+            i += 1
+            continue
+        }
+        let first = i
+        while i < levels.len() && levels[i] == 1 { i += 1 }
+        // Require two real edges and a full second of quiet. Leave
+        // 180 ms to decay and 240 ms of preroll for the next syllable.
+        if heard && i - first >= 50 && i < levels.len() && levels[i] > 1 {
+            gaps.push(PauseRange { start: first.to_i64()*20 + 180, end: i.to_i64()*20 - 240 })
+        }
+    }
+    move gaps
+}
+
+@budget(max_heap_allocs: 0)
+priv fn upcoming_gap(gaps: Vec<PauseRange>, now: i64) -> u64 {
+    let left: u64 = 0
+    let right = gaps.len()
+    while left < right {
+        let mid = (left + right) / 2
+        if gaps[mid].end <= now + 150 { left = mid + 1 } else { right = mid }
+    }
+    left
+}
+
+priv fn speech_tick(s: Session, ms: i64, wake: i64) -> i64 needs { Mac } {
+    if s.speech.gaps.is_empty() || !s.playing || s.scrubbing || s.timeline.origin.is_some() ||
+        loop_end(s.timeline) >= 0 || s.timeline.replay_until > ms { return wake }
+    let i = upcoming_gap(s.speech.gaps, ms)
+    if i >= s.speech.gaps.len() { return wake }
+    let start = s.speech.gaps[i].start
+    if ms >= start {
+        jump(s.speech.gaps[i].end)
+        return wake
+    }
+    if wake < 0 || start < wake { start } else { wake }
+}
+
+// Estimate a constant offset from speech onsets. Each candidate compares
+// 320 ms on either side of the line's start. Ignore dense back-to-back
+// lines, which have little reason to coincide with an acoustic boundary.
+// Prefix sums keep the inner loop constant time even for long recordings.
+priv fn estimate_sync(cues: Vec<captions.Cue>, levels: [u8]) -> Option<i64> {
+    if cues.len() < 5 || levels.len() < 100 || levels.len() > 1440000 { return .None }
+    let starts: Vec<i64> = []
+    let step = (cues.len() + 127) / 128
+    let next: u64 = 0
+    for i in 0..cues.len() {
+        if i < next || cues[i].end - cues[i].start < 400 { continue }
+        if i > 0 && cues[i].start - cues[i-1].end < 320 { continue }
+        starts.push((cues[i].start + 10) / 20)
+        next = i + step
+    }
+    if starts.len() < 5 { return .None }
+    let active: Vec<i32> = []
+    active.reserve(levels.len()+1)
+    active.push(0)
+    let sum: i32 = 0
+    for level in levels {
+        // Missing audio is ambiguous. Count it halfway between quiet
+        // and active so it cannot form a high-confidence rising edge.
+        if level == 0 { sum += 1 } else if level >= 16 { sum += 2 }
+        active.push(sum)
+    }
+    let scores: Vec<i64> = []
+    scores.reserve(1501)
+    let best: i64 = 0
+    let choice: i64 = 0
+    let support: i64 = 0
+    for k in 0..1501 {
+        let score: i64 = 0
+        let hits: i64 = 0
+        for start in starts {
+            let at = start + k.to_i64() - 750
+            if at < 16 || at+16 > levels.len().to_i64() { continue }
+            let j = at.to_u64()
+            let edge = active[j+16] + active[j-16] - 2*active[j]
+            score += edge.to_i64()
+            if edge >= 18 { hits += 1 }
+        }
+        scores.push(score)
+        if score > best {
+            best = score
+            choice = k.to_i64()
+            support = hits
+        }
+    }
+    let n = starts.len().to_i64()
+    if support < 4 || 3*support < n || best < 10*n { return .None }
+    // Reject periodic cues and ambiguous secondary peaks.
+    for i in 0..scores.len() {
+        let d = i.to_i64() - choice
+        if (d < -25 || d > 25) && scores[i]*5 >= best*4 { return .None }
+    }
+    .Some((choice - 750) * 20)
+}
+
+priv fn speech_event(mut s: Session, key: str, value: i64, text: str) needs { Mac } {
+    if key == "speechOff" {
+        s.speech.gaps = []
+        return
+    }
+    if key == "speechMap" {
+        s.speech.gaps = pauses(text)
+        if s.speech.gaps.is_empty() { note("No long pauses detected") }
+        else { note("Skip silence · ${s.speech.gaps.len()} pauses") }
+        if s.playing { tell("wake", Mac.get("time")) }
+        return
+    }
+    let track = s.selected.to_u64()
+    if key == "undoSync" {
+        if s.speech.undo_track != s.selected { return }
+        s.offset = s.speech.undo_ms
+        s.speech.undo_track = -1
+        tell("syncUndo", 0)
+    } else {
+        if !s.visible || s.selected != value || track >= s.tracks.len() { return }
+        let result = estimate_sync(s.tracks[track], text)
+        if result is .Some(ms) {
+            if ms - s.offset < 80 && s.offset - ms < 80 { note("Subtitles already aligned"); return }
+            s.speech.undo_track = s.selected
+            s.speech.undo_ms = s.offset
+            s.offset = ms
+            tell("syncUndo", 1)
+        } else { note("No clear match · subtitle timing unchanged"); return }
+    }
+    tell("offset", s.offset)
+    cue_now(mut s, Mac.get("time"))
+    s.dirty = true
+    note("Subtitle delay · ${s.offset} ms")
+}
+
+test "peak scans all channels, partial blocks and minimum signed samples" {
+    let pcm: Vec<i16> = Vec.filled(33, 0)
+    assert wave_level([]) == 0 && wave_level(pcm) == 1
+    pcm[1] = -32768
+    assert wave_level(pcm) == 127
+    pcm[1] = -4400
+    pcm[2] = 4400
+    assert wave_level(pcm) > 16
+    pcm[32] = -32768
+    assert wave_level(pcm) == 127
+}
+
+test "skip only sustained inner pauses, never missing or faint audio" {
+    let levels: Vec<u8> = Vec.filled(500, 1)
+    assert pauses(levels).is_empty()
+    levels[59] = 25
+    levels[120] = 31
+    levels[170] = 32
+    levels[230] = 0
+    levels[290] = 30
+    levels[370] = 6
+    let gaps = pauses(levels)
+    assert gaps.len() == 2
+    assert gaps[0].start == 1380 && gaps[0].end == 2160
+    assert upcoming_gap(gaps, 1600) == 0 && upcoming_gap(gaps, 2100) == 1
+    assert upcoming_gap(gaps, 7600) == 2
+}
+
+test "acoustic onset alignment accepts offsets in both directions, rejects ambiguous tracks" {
+    let levels: Vec<u8> = Vec.filled(3800, 1)
+    let cues: Vec<captions.Cue> = []
+    let starts: Vec<u64> = [850, 923, 1060, 1240, 1394, 1650, 1730, 1854]
+    for i in starts {
+        let ms = 20*i.to_i64()
+        cues.push(captions.Cue { start: ms, end: ms+900, text: "Test" })
+    }
+    assert estimate_sync(cues, levels).is_none()
+    for i in starts { for j in i+50..i+90 { levels[j] = 60 } }
+    assert (estimate_sync(cues, levels) ?? 0) == 1000
+    for i in starts { for j in i+480..i+520 { levels[j] = 60 } }
+    assert estimate_sync(cues, levels).is_none()
+    levels = Vec.filled(3800, 1)
+    for i in starts { for j in i-31..i+9 { levels[j] = 60 } }
+    assert (estimate_sync(cues, levels) ?? 0) == -620
+}

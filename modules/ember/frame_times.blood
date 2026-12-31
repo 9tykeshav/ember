@@ -1,0 +1,65 @@
+namespace ember
+
+// FFmpeg returns decode order. Keep one sorted presentation time (µs) per
+// distinct picture boundary. Adjacent packet timestamps need not be adjacent
+// on screen, especially when a reference picture precedes several B-frames.
+@budget(max_heap_allocs: 0)
+@export("ember_frame_order")
+pub fn frame_order(mut times: [i64]) -> u64 {
+    times.sort()
+    let count: u64 = 0
+    for i in 0..times.len() {
+        let stamp = times[i]
+        if count == 0 || stamp != times[count - 1] {
+            times[count] = stamp
+            count += 1
+        }
+    }
+    count
+}
+
+// A time inside a long hold belongs to the picture on the left. Step from
+// that picture. A partial window must never masquerade as the first or last
+// frame of the file. Report cache misses with a negative time.
+@budget(max_heap_allocs: 0)
+@export("ember_frame_target")
+pub fn frame_target(times: [i64], us: i64, step: i64, edges: u64) -> i64 {
+    if times.is_empty() || step < -64 || step > 64 { return -1 }
+    let first = edges & 1 != 0
+    let last = edges & 2 != 0
+    let n = times.len()
+    if (!first && us < times[0]) || (!last && us > times[n - 1]) { return -1 }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if times[mid] <= us { lo = mid + 1 } else { hi = mid }
+    }
+    let i = std.num.max(0, lo.to_i64() - 1) + step
+    if i < 0 { return if first { times[0] } else { -1 } }
+    if i >= n.to_i64() { return if last { times[n - 1] } else { -1 } }
+    times[i.to_u64()]
+}
+
+test "step in presentation order across long holds and duplicate packet timestamps" {
+    let pts: Vec<i64> = [0, 3000000, 33367, 66733, 33367, 3033367]
+    let count = frame_order(mut pts)
+    assert count == 5
+    let stamps = pts.view_of()[0..count]
+    assert frame_target(stamps, 2999999, 0, 3) == 66733
+    assert frame_target(stamps, 2999999, -1, 3) == 33367
+    assert frame_target(stamps, 2999999, 1, 3) == 3000000
+    assert frame_target(stamps, 3000000, -1, 3) == 66733
+    assert frame_target(stamps, 3000000, 0, 3) == 3000000
+    assert frame_target(stamps, 0, -1, 3) == 0
+    assert frame_target(stamps, 4000000, 1, 3) == 3033367
+}
+
+test "a partial timestamp window misses outside its bounds" {
+    let pts: Vec<i64> = [33367, 66733]
+    assert frame_target(pts, 0, 1, 2) == -1
+    assert frame_target(pts, 33367, -1, 2) == -1
+    assert frame_target(pts, 33367, 2, 1) == -1
+    assert frame_target(pts, 100000, -1, 1) == -1
+    assert frame_target([], 0, 1, 3) == -1
+}

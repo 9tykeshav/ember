@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
 #import <os/lock.h>
+#import <arm_neon.h>
 
 static double seconds(uint64_t host) { return CMTimeGetSeconds(CMClockMakeHostTimeFromSystemUnits(host)); }
 
@@ -32,22 +33,56 @@ static void setClock(Sound *s, double host, double media) {
     atomic_fetch_add(&s->sequence,1);
 }
 
+// The device pulls contiguous stereo floats. Split at the ring boundary
+// once per span, so the common steady-volume path has no per-frame branches.
+static void copyStereo(float *restrict out, const float *restrict in, UInt32 frames, float gain) {
+    if (gain==1) { memcpy(out,in,frames*2*sizeof(float)); return; }
+    while (frames>=4) {
+        float32x4_t a=vld1q_f32(in),b=vld1q_f32(in+4);
+        vst1q_f32(out,vmulq_n_f32(a,gain));
+        vst1q_f32(out+4,vmulq_n_f32(b,gain));
+        in+=8; out+=8; frames-=4;
+    }
+    for (UInt32 i=0;i<frames*2;i++) out[i]=in[i]*gain;
+}
+
 static OSStatus render(void *info, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time,
                        UInt32 bus, UInt32 count, AudioBufferList *list) {
     Sound *s=info;
     float *out=list->mBuffers[0].mData;
-    memset(out,0,list->mBuffers[0].mDataByteSize);
-    if (!s->open) { s->gain=0; *flags|=kAudioUnitRenderAction_OutputIsSilence; return noErr; }
-    int64_t at=s->next, first=s->start, last=s->end;
-    float target=s->volume, step=(target-s->gain)/fmaxf(1,fminf(count,480));
-    for (UInt32 i=0;i<count;i++,at++) {
-        if (i<480) s->gain+=step;
-        if (at<first || at>=last) continue;
-        const float *in=s->ring+2*(at&(RingFrames-1));
-        out[2*i]=in[0]*s->gain; out[2*i+1]=in[1]*s->gain;
+    UInt32 bytes=list->mBuffers[0].mDataByteSize;
+    if (!s->open) {
+        memset(out,0,bytes);
+        s->gain=0;
+        *flags|=kAudioUnitRenderAction_OutputIsSilence;
+        return noErr;
     }
+    int64_t at=s->next, first=s->start, last=s->end;
+    UInt32 begin=(UInt32)MIN(count,MAX(0,first-at));
+    UInt32 end=(UInt32)MIN(count,MAX(begin,last-at));
+    float gain=s->gain, target=s->volume;
+    UInt32 ramp=gain==target ? 0 : MIN(count,480u);
+    float step=ramp ? (target-gain)/ramp : 0;
+    // A fade advances in media time, including silence and underruns.
+    if (begin) memset(out,0,begin*2*sizeof(float));
+    for (UInt32 i=0;i<MIN(ramp,begin);i++) gain+=step;
+    UInt32 i=begin;
+    while (i<end) {
+        UInt32 slot=(at+i)&(RingFrames-1);
+        UInt32 limit=MIN(end,i+RingFrames-slot);
+        const float *in=s->ring+2*slot;
+        for (;i<MIN(ramp,limit);i++,in+=2) {
+            gain+=step;
+            out[2*i]=in[0]*gain;
+            out[2*i+1]=in[1]*gain;
+        }
+        if (i<limit) copyStereo(out+2*i,in,limit-i,gain);
+        i=limit;
+    }
+    size_t filled=end*2*sizeof(float);
+    if (bytes>filled) memset(out+2*end,0,bytes-filled);
     s->gain=target;
-    s->next=at;
+    s->next=at+count;
     return noErr;
 }
 

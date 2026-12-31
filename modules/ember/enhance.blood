@@ -1,0 +1,171 @@
+namespace ember
+
+// Process interleaved PCM in the decoder's existing output buffer. The
+// caller resets the two filter memories per channel plus linked level and
+// gain on a seek, format change or track switch.
+@inline
+priv fn band_gain(db: i64) -> f32 {
+    std.f32.exp2(std.num.clamp(db, -12, 12).to_f32() / 6.0206)
+}
+
+@inline
+priv fn soft_limit(x: f32) -> f32 {
+    let peak = x.abs()
+    if peak <= 0.9 { return x }
+    let excess = peak - 0.9
+    std.f32.copysign(0.9 + excess / (1.0 + 10.0 * excess), x)
+}
+
+@inline
+priv fn clean_pcm(x: f32) -> f32 {
+    if !x.is_finite() { return 0.0 }
+    std.f32.clamp(x, -16.0, 16.0)
+}
+
+@inline
+priv fn linked_gain(power: f32, gain: f32, attack: f32, release: f32) -> f32 {
+    // Target -18 dB RMS. Limit upward gain to 12 dB, and let
+    // quiet passages settle towards unity instead of raising hiss.
+    let target: f32 = if power < 0.00001 { 1.0 } else {
+        std.f32.clamp(0.126 / power.sqrt(), 0.125, 4.0)
+    }
+    gain + (target - gain) * (if target < gain { attack } else { release })
+}
+
+@budget(max_heap_allocs: 0)
+@export("ember_enhance")
+pub fn enhance(mut pcm: [f32], mut state: [f32], channels: u64, rate: u64,
+               flags: u8, bass: i64, mid: i64, treble: i64) {
+    let dialogue = flags & 1 != 0
+    let normalize = flags & 2 != 0
+    if !dialogue && !normalize && bass == 0 && mid == 0 && treble == 0 { return }
+    if channels == 0 || channels > 8 || rate < 8000 || rate > 768000 ||
+        state.len() < 18 || pcm.len() % channels != 0 { return }
+
+    let hz = rate.to_f32()
+    let low: f32 = 1.0 - std.f32.exp(-std.f32.TAU * 200.0 / hz)
+    let high: f32 = 1.0 - std.f32.exp(-std.f32.TAU * 3800.0 / hz)
+    let low_gain = band_gain(bass)
+    let mid_gain = band_gain(mid)
+    let high_gain = band_gain(treble)
+    let filter = dialogue || bass != 0 || mid != 0 || treble != 0
+    let power = state[16]
+    let gain: f32 = if state[17] > 0.0 { state[17] } else { 1.0 }
+    let level_step: f32 = 1.0 / (hz * 0.18)
+    let attack: f32 = 1.0 / (hz * 0.02)
+    let release: f32 = 1.0 / (hz * 0.7)
+    let base: u64 = 0
+    // The usual stereo path carries both filters in registers across
+    // frames. Mix, measure and limit before writing the pair back once.
+    if channels == 2 {
+        let left_low = state[0]
+        let right_low = state[1]
+        let left_cut = state[8]
+        let right_cut = state[9]
+        while base < pcm.len() {
+            let left = clean_pcm(pcm[base])
+            let right = clean_pcm(pcm[base+1])
+            if filter {
+                left_low += low * (left - left_low)
+                right_low += low * (right - right_low)
+                left_cut += high * (left - left_cut)
+                right_cut += high * (right - right_cut)
+                let left_mid = left_cut - left_low
+                let right_mid = right_cut - right_low
+                left = left_low * low_gain + left_mid * mid_gain + (left - left_cut) * high_gain
+                right = right_low * low_gain + right_mid * mid_gain + (right - right_cut) * high_gain
+                if dialogue {
+                    let center = left_mid * 0.5 + right_mid * 0.5
+                    left += center
+                    right += center
+                }
+            }
+            if normalize {
+                power += level_step * ((left * left + right * right) * 0.5 - power)
+                gain = linked_gain(power, gain, attack, release)
+            }
+            left *= gain
+            right *= gain
+            // A peak on either side requires limiting. Most pairs are
+            // already below the knee, so store them together directly.
+            if left.abs() > 0.9 || right.abs() > 0.9 {
+                left = soft_limit(left)
+                right = soft_limit(right)
+            }
+            pcm[base] = left
+            pcm[base+1] = right
+            base += 2
+        }
+        state[0] = left_low
+        state[1] = right_low
+        state[8] = left_cut
+        state[9] = right_cut
+    } else {
+        let inv: f32 = 1.0 / channels.to_f32()
+        while base < pcm.len() {
+            for c in 0..channels {
+                let x = clean_pcm(pcm[base+c])
+                if filter {
+                    let a = state[c] + low * (x - state[c])
+                    let b = state[8+c] + high * (x - state[8+c])
+                    state[c] = a
+                    state[8+c] = b
+                    let speech = b - a
+                    x = a * low_gain + speech * mid_gain + (x - b) * high_gain
+                    // Mono and the supported surround layouts have
+                    // a dedicated dialogue channel.
+                    if dialogue && (channels == 1 || c == 2) { x += speech }
+                }
+                pcm[base+c] = x
+            }
+            if normalize {
+                let sum: f32 = 0.0
+                for c in 0..channels { sum += pcm[base+c] * pcm[base+c] }
+                power += level_step * (sum * inv - power)
+                gain = linked_gain(power, gain, attack, release)
+            }
+            for c in 0..channels { pcm[base+c] = soft_limit(pcm[base+c] * gain) }
+            base += channels
+        }
+    }
+    state[16] = power
+    state[17] = gain
+}
+
+test "enhancements bypass flat PCM and keep dialogue centered" {
+    let state: Vec<f32> = Vec.filled(18, 0.0)
+    let pcm: Vec<f32> = [0.1, -0.1, 0.1, 0.1]
+    let dry = pcm.clone()
+    enhance(mut pcm, mut state, 2, 48000, 0, 0, 0, 0)
+    assert pcm == dry
+    enhance(mut pcm, mut state, 2, 48000, 1, 0, 0, 0)
+    assert (pcm[0] - 0.1).abs() < 0.00001 && (pcm[1] + 0.1).abs() < 0.00001
+    assert pcm[2] > 0.12 && (pcm[2] - pcm[3]).abs() < 0.00001
+}
+
+test "linked gain, peak safety and filter state survive packet boundaries" {
+    let a: Vec<f32> = Vec.filled(18, 0.0)
+    let b = a.clone()
+    let pcm: Vec<f32> = Vec.filled(32000, 0.05)
+    let chunks = pcm.clone()
+    enhance(mut pcm, mut a, 2, 16000, 2, 0, 0, 0)
+    enhance(mut chunks.items.slice_mut(0, 66), mut b, 2, 16000, 2, 0, 0, 0)
+    enhance(mut chunks.items.slice_mut(66, 32000), mut b, 2, 16000, 2, 0, 0, 0)
+    assert pcm == chunks && a == b && pcm[31999] > 0.09
+    let loud: Vec<f32> = [std.f32.NAN, -1.5, 4.0, 1.0, 0.0, std.f32.INFINITY]
+    enhance(mut loud, mut a, 6, 48000, 3, 12, 12, 12)
+    for value in loud { assert value.abs() <= 1.0 }
+}
+
+test "stereo filtering preserves packet state and sanitizes non-finite samples" {
+    let whole: Vec<f32> = [0.2, -0.1, 0.7, 0.5, 0.1, 0.1, std.f32.NAN, std.f32.INFINITY, 4.0, -4.0]
+    let parts = whole.clone()
+    let a: Vec<f32> = Vec.filled(18, 0.0)
+    let b = a.clone()
+    enhance(mut whole, mut a, 2, 44100, 3, 3, -2, 4)
+    enhance(mut parts.items.slice_mut(0, 6), mut b, 2, 44100, 3, 3, -2, 4)
+    enhance(mut parts.items.slice_mut(6, 10), mut b, 2, 44100, 3, 3, -2, 4)
+    assert whole == parts && a == b
+    for value in whole { assert value.is_finite() && value.abs() <= 1.0 }
+    assert whole[8] > 0.9 && whole[9] < -0.9
+}

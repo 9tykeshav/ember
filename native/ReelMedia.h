@@ -13,7 +13,13 @@ _Static_assert(sizeof(EmberCueHeader)==24,"Blood caption header must be 24 bytes
 
 // All public methods and callbacks are main-thread only. Times are in seconds.
 @interface ReelMedia : NSObject
+// Keep at most one prospective local input. Pass nil to drop it.
++ (void)preloadURL:(nullable NSURL *)url;
 - (instancetype)initWithURL:(NSURL *)url;
+@property(nonatomic,readonly) NSString *decoderLabel;
+// Integer dB per band, clamped to ±12. Flat settings bypass processing.
+- (void)setDialogueBoost:(BOOL)boost normalize:(BOOL)normalize
+                    bass:(NSInteger)bass mid:(NSInteger)mid treble:(NSInteger)treble;
 @property(nonatomic,readonly) AVSampleBufferDisplayLayer *layer;
 @property(nonatomic,readonly) BOOL ready, playing, ended;
 @property(nonatomic,readonly,nullable) NSString *error;
@@ -40,6 +46,9 @@ _Static_assert(sizeof(EmberCueHeader)==24,"Blood caption header must be 24 bytes
 @property(nonatomic,copy,nullable) void (^onCaptions)(NSData *batch);
 @property(nonatomic,readonly) BOOL usingDirectOutput; // EmberSound rather than the system audio renderer.
 - (nullable CVPixelBufferRef)copyPicture CF_RETURNS_RETAINED; // The displayed picture.
+// A slow sound route can leave an otherwise ready movie waiting. Offer
+// the first sync picture without starting the clock or consuming packets.
+- (void)showOpeningPicture:(void (^)(void))shown;
 - (void)play;
 - (void)pause;
 - (void)seek:(double)seconds;

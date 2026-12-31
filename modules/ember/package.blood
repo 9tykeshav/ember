@@ -1,6 +1,6 @@
 Package {
     name: "ember"
-    version: "0.3.0"
+    version: "0.4.0"
     deps: [Dep { name: "captions" }]
     ffi: Ffi { symbols: ["ember_*"] }
 }

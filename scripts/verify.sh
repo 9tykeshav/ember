@@ -6,6 +6,11 @@ cd "$(dirname "$0")/.."
 EMBER_TEST=1 EMBER_REVIEW=1 build/EmberTests.app/Contents/MacOS/Ember
 ./tests/verify-clip.sh
 ./tests/verify-stills.sh
+./tests/verify-engine.sh
+./tests/verify-speech.sh
+./tests/verify-library.sh
+./tests/verify-frames.sh
+EMBER_TEST=1 EMBER_TOOLS=1 build/EmberTests.app/Contents/MacOS/Ember
 ./tests/verify-crop.sh
 export PATH="$PWD/.tools/blood:$PATH"
 blood check
@@ -18,6 +23,8 @@ if [[ "${1:-}" == --full ]]; then
         -framework Cocoa -framework QuartzCore -framework AVKit -framework AVFoundation -framework CoreMedia -o build/route-test
     build/route-test build/fixtures/Orbit.mp4
     python3 tests/check-audio.py
+    ./tests/bench/render.sh
+    ./tests/bench/folder-dialogue.sh
     # Force a rejection on launch and on seek. Verify all reference frames
     # again after the general decoder takes over.
     EMBER_REJECT_OPEN=1 build/media-test build/fixtures/paired.mp4

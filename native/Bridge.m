@@ -152,7 +152,8 @@ void EmberStart(id<EmberHost> controller) {
     host=controller;
     wake=dispatch_semaphore_create(0);
     inbox=[NSMutableArray array];
-    scopedEvents=[NSSet setWithArray:@[@"tick",@"quietTick",@"folderResults",@"query",@"firstMatch",@"ready",@"end",@"cues",@"embedded",@"mark",@"sidecarName",@"external",@"restoreDelay",@"restoreTrack",@"restoreRate",@"restoreSecond",@"restoreSecondDelay"]];
+    scopedEvents=[NSSet setWithArray:@[@"tick",@"quietTick",@"folderResults",@"query",@"firstMatch",@"ready",@"end",@"cues",@"embedded",@"mark",@"sidecarName",@"external",@"restoreDelay",@"restoreTrack",@"restoreRate",@"restoreSecond",@"restoreSecondDelay",
+        @"speechMap",@"syncSpeech",@"undoSync",@"speechOff",@"libraryMarks",@"moveQueue"]];
     coalescedEvents=[NSSet setWithArray:@[@"tick",@"quietTick",@"scrub",@"query",@"volume"]];
     commands=[NSMutableArray array];
     [NSThread detachNewThreadWithBlock:^{

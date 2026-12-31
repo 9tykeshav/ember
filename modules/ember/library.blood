@@ -1,0 +1,226 @@
+namespace ember
+
+// Each chunk owns two UTF-8 strings plus four words per cue. Keep the
+// original for display. Search a flat folded copy, with 0xff between cues
+// so a query cannot match text from two tracks or neighboring lines.
+@export("ember_library_pack")
+pub fn library_pack(raw: [u8], tracks: u64, mut rows: [u64], mut display: [u8], mut body: [u8]) -> i64 {
+    if raw.is_empty() || raw.len() > 4194304 || tracks > 256 { return 0 }
+    let s = Session {}
+    if tracks == 0 {
+        s.tracks.push(captions.parse(std.text.from_utf8_slice(raw) ?? ""))
+    } else {
+        for _ in 0..tracks { s.tracks.push([]) }
+        embedded(mut s, raw)
+    }
+    let used: u64 = 0
+    let written: u64 = 0
+    let count: u64 = 0
+    for track in 0..s.tracks.len() {
+        for cue in s.tracks[track] {
+            if cue.start < 0 || cue.start > 31536000000 { continue }
+            let key = queue_fold(cue.text)
+            if count >= rows.len() / 4 || cue.text.len() > display.len() - written || key.len() >= body.len() - used {
+                return -1 - count.to_i64()
+            }
+            for i in 0..cue.text.len() {
+                let c = cue.text.byte(i)
+                display[written+i] = if c == '\n' || c == '\r' { ' ' } else { c }
+            }
+            for i in 0..key.len() {
+                let c = key.byte(i)
+                body[used+i] = if c == '\n' || c == '\r' { ' ' } else { c }
+            }
+            written += cue.text.len()
+            used += key.len()
+            body[used] = 255
+            used += 1
+            rows[4*count] = cue.start.to_u64()
+            rows[4*count+1] = track
+            rows[4*count+2] = written
+            rows[4*count+3] = used
+            count += 1
+        }
+    }
+    count.to_i64()
+}
+
+// Fold once per query. Scanning additional pages needs no heap storage.
+@export("ember_library_query")
+pub fn library_query(query: [u8], mut out: [u8]) -> u64 {
+    if query.len() > 4096 { return 0 }
+    let text = std.text.from_utf8_slice(query) ?? ""
+    let needle = queue_fold(text.trim_view())
+    if needle.len() > out.len() { return 0 }
+    for i in 0..needle.len() { out[i] = needle.byte(i) }
+    needle.len()
+}
+
+// A longer prefix cannot introduce a new matching cue. Recheck only
+// previous hits when that list covered the entire indexed prefix.
+@budget(max_heap_allocs: 0)
+@export("ember_library_matches")
+pub fn library_matches(rows: [u64], body: [u8], row: u64, needle: [u8]) -> bool {
+    if needle.is_empty() || row >= rows.len()/4 { return false }
+    let start = if row == 0 { 0 } else { rows[4*row-1] }
+    let end = rows[4*row+3]
+    start < end && end <= body.len() && std.bytes.find(body, start, end, needle) < end
+}
+
+@budget(max_heap_allocs: 0)
+@export("ember_library_search")
+pub fn library_search(rows: [u64], body: [u8], needle: [u8], mut hits: [u64]) -> u64 {
+    if rows.len() % 4 != 0 || needle.is_empty() { return 0 }
+    let at: u64 = 0
+    let row: u64 = 0
+    let found: u64 = 0
+    while at < body.len() && found < hits.len() {
+        let i = std.bytes.find(body, at, body.len(), needle)
+        if i == body.len() { break }
+        // Common words typically land on this or the very next line.
+        // Sparse hits skip thousands of rows without walking every entry.
+        let end = rows.len()/4
+        if row + 8 < end && rows[4*(row+8)+3] <= i {
+            row += 9
+            while end - row > 8 {
+                let mid = row + (end - row)/2
+                if rows[4*mid+3] <= i { row = mid + 1 } else { end = mid }
+            }
+        }
+        while row < end && rows[4*row+3] <= i { row += 1 }
+        if row == rows.len()/4 { break }
+        hits[found] = row
+        found += 1
+        at = rows[4*row+3]
+    }
+    found
+}
+
+// Explicit jumps take precedence over the last resume point. A result in
+// the open movie reuses its decoder and can be undone like a normal seek.
+priv fn library_select(mut s: Session) needs { Mac } {
+    let track = s.library_track
+    s.library_track = -1
+    if !s.library_sub.is_empty() {
+        s.chosen_track = true
+        emit("librarySidecar", 0, s.library_sub)
+        s.library_sub = ""
+    } else if track >= 0 && track < s.tracks.len().to_i64() {
+        s.chosen_track = true
+        select_track(mut s, track)
+    }
+}
+
+priv fn library_open(mut s: Session, ms: i64, text: str) needs { Mac } {
+    let fields = text.split("\0")
+    if fields.len() != 3 || fields[1].is_empty() || ms < 0 || ms > 31536000000 { return }
+    let track = std.num.parse_i64(fields[0]) ?? -1
+    let target = if track == -2 { ms } else { std.num.max(0, ms - 750) }
+    if s.cursor >= 0 && s.cursor < s.queue.len().to_i64() && s.queue[s.cursor.to_u64()] == fields[1] && Mac.get("duration") > 0 {
+        let back = s.timeline.origin ?? Anchor { ms: Mac.get("time"), playing: s.playing }
+        commit(mut s)
+        if !s.panel.is_empty() { panel(mut s, "") }
+        s.return_point = .Some(back)
+        tell("anchor", back.ms)
+        if loop_end(s.timeline) > 0 && (target < s.timeline.loop_in || target >= s.timeline.loop_out) {
+            s.timeline.selection_only = true
+            publish_loop(s)
+        }
+        s.library_track = track
+        s.library_sub = fields[2].clone()
+        library_select(mut s)
+        jump(target)
+        play(mut s, true)
+        return
+    }
+    let index: i64 = -1
+    for i in 0..s.queue.len() {
+        if s.queue[i] == fields[1] { index = i.to_i64(); break }
+    }
+    if index < 0 {
+        save(s)
+        s.saved_queue = false
+        tell("detachPlaylist", 0)
+        s.queue = [fields[1].clone()]
+        s.cursor = -1
+        index = 0
+    }
+    switch_file(mut s, index)
+    s.library_target = target
+    s.library_track = track
+    s.library_sub = fields[2].clone()
+}
+
+// A replacement includes both chapters and user bookmarks. The host joins
+// each title with its notes so Cmd-F also finds text written in the editor.
+priv fn replace_marks(mut s: Session, text: str) {
+    if s.incognito { return }
+    s.marks.clear()
+    if !text.is_empty() {
+        let parts = text.split("\0")
+        for i in 0..std.num.min(10250, parts.len()/2) {
+            let ms = std.num.parse_i64(parts[2*i]) ?? -1
+            if ms >= 0 && ms <= 31536000000 {
+                s.marks.push(captions.Cue { start: ms, end: ms, text: parts[2*i+1].clone() })
+            }
+        }
+    }
+}
+
+priv fn library_marks(mut s: Session, text: str) needs { Mac } {
+    replace_marks(mut s, text)
+    if s.panel == "find" { rows(mut s) }
+}
+
+test "folder dialogue preserves original text, folds case and never crosses lines" {
+    let raw = "00:01 --> 00:02\nMÜNCHEN\n<b>hello</b>\n\n00:04 --> 00:06\nWorld 雨"
+    let rows: Vec<u64> = Vec.filled(8, 0)
+    let display: Vec<u8> = Vec.filled(64, 0)
+    let body: Vec<u8> = Vec.filled(64, 0)
+    let hits: Vec<u64> = Vec.filled(2, 0)
+    assert library_pack(raw, 0, mut rows, mut display, mut body) == 2
+    assert (std.text.from_utf8_slice(display[0..rows[2]]) ?? "") == "MÜNCHEN hello"
+    let needle: Vec<u8> = Vec.filled(64, 0)
+    let n = library_query("  münchen HEllo ", mut needle)
+    assert library_search(rows, body, needle[0..n], mut hits) == 1 && hits[0] == 0
+    assert library_query("a", mut needle.items.slice_mut(0, 0)) == 0
+    assert library_search(rows, body, "hello world", mut hits) == 0
+    assert library_search(rows, body, "雨", mut hits) == 1 && hits[0] == 1 && rows[4] == 4000
+    let small: Vec<u64> = Vec.filled(4, 0)
+    assert library_pack(raw, 0, mut small, mut display, mut body) == -2
+    assert library_pack(raw, 257, mut small, mut display, mut body) == 0
+}
+
+test "folder dialogue sparse matches agree with per-cue refinement" {
+    let rows: Vec<u64> = Vec.filled(4*1024, 0)
+    let body: Vec<u8> = Vec.filled(4*1024, 255)
+    let hits: Vec<u64> = Vec.filled(1024, 0)
+    for i in 0..1024 {
+        rows[4*i+3] = 4*i+4
+        body[4*i] = 'a'
+        body[4*i+1] = if i%97 == 0 || i == 1023 { 'b' } else { 'c' }
+    }
+    let count = library_search(rows, body, "ab", mut hits)
+    let k: u64 = 0
+    for i in 0..1024 {
+        if library_matches(rows, body, i, "ab") {
+            assert k < count && hits[k] == i
+            k += 1
+        }
+    }
+    assert k == 12 && count == k && hits[11] == 1023
+    assert !library_matches(rows, body, 1024, "ab")
+    assert !library_matches(rows, body, 0, "")
+}
+
+test "library labels preserve chapter names and user notes, ignoring private changes" {
+    let s = Session {}
+    replace_marks(mut s, "20\0Intro\01000\0Essay · Rain\nand snow")
+    assert s.marks.len() == 2 && s.marks[1].start == 1000 && s.marks[1].text.contains("snow")
+    s.incognito = true
+    replace_marks(mut s, "")
+    assert s.marks.len() == 2
+    s.incognito = false
+    replace_marks(mut s, "")
+    assert s.marks.is_empty()
+}
